@@ -1,16 +1,5 @@
-import { BrowserRouter } from "react-router-dom";
-import { PowerAppsProvider } from "./providers/PowerAppsProvider";
-import { MainLayout } from "./layouts/MainLayout";
-import { AppRoutes } from "./routes";
+import { PulseApp } from "@features/btm/PulseApp";
 
 export function App() {
-  return (
-    <PowerAppsProvider>
-      <BrowserRouter>
-        <MainLayout>
-          <AppRoutes />
-        </MainLayout>
-      </BrowserRouter>
-    </PowerAppsProvider>
-  );
+  return <PulseApp />;
 }

@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "appId": null,
+  "appId": "b07739e9-bde8-48df-a658-c5f9c5e50b1a",
   "appDisplayName": "BTM",
   "region": "prod",
   "appType": "CodeApp",
@@ -22,6 +22,131 @@
         "users": {
           "entitySetName": "systemusers",
           "logicalName": "systemuser",
+          "isHidden": false
+        },
+        "businessentities": {
+          "entitySetName": "btm_entities",
+          "logicalName": "btm_entity",
+          "isHidden": false
+        },
+        "processes": {
+          "entitySetName": "strategy_processes",
+          "logicalName": "strategy_process",
+          "isHidden": false
+        },
+        "kpis": {
+          "entitySetName": "strategy_kpises",
+          "logicalName": "strategy_kpis",
+          "isHidden": false
+        },
+        "roles": {
+          "entitySetName": "anoyer_roles",
+          "logicalName": "anoyer_role",
+          "isHidden": false
+        },
+        "functions": {
+          "entitySetName": "hr_functions",
+          "logicalName": "hr_function",
+          "isHidden": false
+        },
+        "departments": {
+          "entitySetName": "cr603_chklst_departmentses",
+          "logicalName": "cr603_chklst_departments",
+          "isHidden": false
+        },
+        "sections": {
+          "entitySetName": "cr603_sectionses",
+          "logicalName": "cr603_sections",
+          "isHidden": false
+        },
+        "processactivities": {
+          "entitySetName": "btm_processactivities",
+          "logicalName": "btm_processactivity",
+          "isHidden": false
+        },
+        "workflows": {
+          "entitySetName": "btm_workflows",
+          "logicalName": "btm_workflow",
+          "isHidden": false
+        },
+        "workflowprocesses": {
+          "entitySetName": "btm_workflowprocesses",
+          "logicalName": "btm_workflowprocess",
+          "isHidden": false
+        },
+        "processrelatedentities": {
+          "entitySetName": "btm_processrelatedentities",
+          "logicalName": "btm_processrelatedentity",
+          "isHidden": false
+        },
+        "processsnapshots": {
+          "entitySetName": "btm_processsnapshots",
+          "logicalName": "btm_processsnapshot",
+          "isHidden": false
+        },
+        "kpidriverbindings": {
+          "entitySetName": "btm_kpidriverbindings",
+          "logicalName": "btm_kpidriverbinding",
+          "isHidden": false
+        },
+        "kpiprocesspaths": {
+          "entitySetName": "btm_kpiprocesspaths",
+          "logicalName": "btm_kpiprocesspath",
+          "isHidden": false
+        },
+        "kpicross_functions": {
+          "entitySetName": "btm_kpicrossfunctions",
+          "logicalName": "btm_kpicrossfunction",
+          "isHidden": false
+        },
+        "decisionrules": {
+          "entitySetName": "btm_decisionrules",
+          "logicalName": "btm_decisionrule",
+          "isHidden": false
+        },
+        "processchangerequests": {
+          "entitySetName": "btm_processchangerequests",
+          "logicalName": "btm_processchangerequest",
+          "isHidden": false
+        },
+        "regionses": {
+          "entitySetName": "crd04_regionses",
+          "logicalName": "crd04_regions",
+          "isHidden": false
+        },
+        "orgoutputs": {
+          "entitySetName": "pm_orgoutputs",
+          "logicalName": "pm_orgoutput",
+          "isHidden": false
+        },
+        "orgoutcomes": {
+          "entitySetName": "pm_orgoutcomes",
+          "logicalName": "pm_orgoutcome",
+          "isHidden": false
+        },
+        "orgoutputoutcomes": {
+          "entitySetName": "pm_orgoutputoutcomes",
+          "logicalName": "pm_orgoutputoutcome",
+          "isHidden": false
+        },
+        "outputcontributions": {
+          "entitySetName": "pm_outputcontributions",
+          "logicalName": "pm_outputcontribution",
+          "isHidden": false
+        },
+        "outcomecontributions": {
+          "entitySetName": "pm_outcomecontributions",
+          "logicalName": "pm_outcomecontribution",
+          "isHidden": false
+        },
+        "orgoutputachievments": {
+          "entitySetName": "pm_orgoutputachievments",
+          "logicalName": "pm_orgoutputachievment",
+          "isHidden": false
+        },
+        "orgoutcomeachievments": {
+          "entitySetName": "pm_orgoutcomeachievments",
+          "logicalName": "pm_orgoutcomeachievment",
           "isHidden": false
         }
       },

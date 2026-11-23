@@ -1,0 +1,2781 @@
+// Port of the Andalusia Pulse BTM web resource.
+// Screen logic, routes, and Dataverse rules are unchanged.
+// Xrm.WebApi / cookie fetch is delegated to dataverseHost.js.
+import { createDataverseHost } from './dataverseHost.js';
+
+export function startPulse(mount) {
+  const host = createDataverseHost();
+  const _dispose = [];
+  let _disposed = false;
+"use strict";
+/* ============================================================================
+   Andalusia Pulse · BTM — model-driven web resource (LIVE DATA ONLY)
+   All data comes from Dataverse via Xrm.WebApi. No seed / placeholder data.
+   Every user flow runs client-side (NO Power Automate / backend flows):
+   status transitions, KPI Context ID, redesign As-Is/To-Be/Implemented
+   snapshots, and change requests are all written through Xrm.WebApi.
+   ----------------------------------------------------------------------------
+   Confirm the values marked //CONFIRM against your environment (entity-set
+   names and the two existing primary-name columns). Everything else is fixed.
+   ============================================================================ */
+/* Full-page HTML web resources run in a nested iframe; in the Unified Interface
+   Xrm is NOT in the iframe scope — it lives on a parent/top frame (same origin).
+   Walk up the frame chain to find it. */
+function resolveXrm(){
+  try{ if(typeof Xrm!=='undefined' && Xrm && Xrm.WebApi) return Xrm; }catch(e){}
+  var w=window;
+  for(var i=0;i<8 && w;i++){
+    try{ if(w.Xrm && w.Xrm.WebApi && w.Xrm.WebApi.retrieveMultipleRecords) return w.Xrm; }catch(e){}
+    var p; try{ p=w.parent; }catch(e){ break; }
+    if(p===w) break; w=p;
+  }
+  try{ if(window.top && window.top.Xrm && window.top.Xrm.WebApi) return window.top.Xrm; }catch(e){}
+  try{ if(window.opener && window.opener.Xrm && window.opener.Xrm.WebApi) return window.opener.Xrm; }catch(e){}
+  return null;
+}
+let X = null;
+let WApi = null;
+let HAS = false;
+
+/* logical entity names */
+const T = {
+  process:'strategy_process', kpi:'strategy_kpis', role:'anoyer_role',
+  func:'hr_function', dept:'cr603_chklst_departments', section:'cr603_sections',
+  activity:'btm_processactivity', workflow:'btm_workflow', wfproc:'btm_workflowprocess',
+  related:'btm_processrelatedentity', snapshot:'btm_processsnapshot',
+  driver:'btm_kpidriverbinding', path:'btm_kpiprocesspath',
+  crossfn:'btm_kpicrossfunction', rule:'btm_decisionrule', pcr:'btm_processchangerequest',
+  entity:'btm_entity', bu:'businessunit', region:'crd04_regions',
+  /* Org Linkage tables — column layout unknown ahead of time, so lookups + numeric
+     (weight/target/actual) columns are discovered from Dataverse metadata at runtime
+     the first time the Org Linkage screen opens. See ensureOrgLinkMeta() below. */
+  orgoutput:'pm_orgoutput', orgoutcome:'pm_orgoutcome', orgoutputoutcome:'pm_orgoutputoutcome',
+  outputcontrib:'pm_outputcontribution', outcomecontrib:'pm_outcomecontribution',
+  orgoutputach:'pm_orgoutputachievment', orgoutcomeach:'pm_orgoutcomeachievment'
+};
+/* These are OVERWRITTEN at boot from live Dataverse metadata (no guessing).
+   The literals below are only fallbacks if the metadata call fails. */
+const SET = {
+  [T.process]:'strategy_processes',[T.kpi]:'strategy_kpises',[T.role]:'anoyer_roles',
+  [T.func]:'hr_functions',[T.dept]:'cr603_chklst_departmentses',[T.section]:'cr603_sectionses',
+  [T.activity]:'btm_processactivities',[T.workflow]:'btm_workflows',[T.wfproc]:'btm_workflowprocesses',
+  [T.related]:'btm_processrelatedentities',[T.snapshot]:'btm_processsnapshots',
+  [T.driver]:'btm_kpidriverbindings',[T.path]:'btm_kpiprocesspaths',
+  [T.crossfn]:'btm_kpicrossfunctions',[T.rule]:'btm_decisionrules',[T.pcr]:'btm_processchangerequests',
+  [T.entity]:'btm_entities', [T.bu]:'businessunits', [T.region]:'crd04_regionses',
+  [T.orgoutput]:'pm_orgoutputs',[T.orgoutcome]:'pm_orgoutcomes',[T.orgoutputoutcome]:'pm_orgoutputoutcomes',
+  [T.outputcontrib]:'pm_outputcontributions',[T.outcomecontrib]:'pm_outcomecontributions',
+  [T.orgoutputach]:'pm_orgoutputachievments',[T.orgoutcomeach]:'pm_orgoutcomeachievments'
+};
+const PRIMARY = {
+  [T.process]:'strategy_name', [T.kpi]:'strategy_name', [T.role]:'anoyer_name',
+  [T.func]:'hr_name', [T.dept]:'hr_name', [T.section]:'cr603_name',
+  [T.activity]:'btm_activitycode',[T.workflow]:'btm_workflowcode',[T.wfproc]:'btm_name',
+  [T.related]:'btm_linkcode',[T.snapshot]:'btm_name',[T.driver]:'btm_name',
+  [T.path]:'btm_name',[T.crossfn]:'btm_name',[T.rule]:'btm_rulename',[T.pcr]:'btm_name',
+  [T.entity]:'btm_entityname', [T.bu]:'name', [T.region]:'crd04_name',
+  [T.orgoutput]:'pm_name',[T.orgoutcome]:'pm_name',[T.orgoutputoutcome]:'pm_name',
+  [T.outputcontrib]:'pm_name',[T.outcomecontrib]:'pm_name',
+  [T.orgoutputach]:'pm_name',[T.orgoutcomeach]:'pm_name'
+};
+const PID={};   // primary-id attribute per table (from metadata)
+const NAVPROP={}; // NAVPROP[entity][referencingAttribute] = @odata.bind navigation property (from metadata)
+/* field logical names */
+const F = {
+  proc:{cls:'strategy_processtype',parent:'strategy_mainprocess',dept:'strategy_department',func:'strategy_function',section:'strategy_section',role:'btm_processrole',code:'btm_processcode',sector:'btm_sector',scope:'strategy_scope',seq:'strategy_sequence',status:'btm_status',pct:'btm_policycoveragetype',desc:'btm_description',cova:'btm_coverageactivity',covw:'btm_coverageworkflow',covre:'btm_coveragerelatedentity',covpo:'btm_coveragepolicy',covk:'btm_coveragekpi'},
+  kpi:{code:'cr18c_kpicode',ctx:'btm_kpicontextid',ktype:'strategy_kpitype',layer:'btm_kpilayer',pol:'btm_polarity',sector:'btm_sector',dept:'strategy_department',func:'strategy_function',section:'btm_section',process:'strategy_process',formula:'btm_kpiformula',num:'btm_numerator',den:'btm_denominator',unit:'btm_unitofmeasure',agg:'strategy_aggregatetype',sev:'btm_thresholdseverity',inv:'btm_investigationsteps',src:'btm_sourcesystem',dsfact:'btm_datasourcefact',ref:'btm_refreshfrequency',mfreq:'btm_measurementfrequency',tech:'btm_techowner',region:'btm_region',regionLk:'strategy_region',level:'strategy_kpilevel',owner:'btm_kpiownerrole',fowner:'btm_functionowner',aowner:'btm_actionowner',eowner:'btm_escalationowner',dataowner:'btm_dataowner',status:'btm_status',phase:'btm_setupphase',pm:'btm_pmhandoffstatus',revby:'btm_bireviewedby',revdate:'btm_birevieweddate',revcomment:'btm_bireviewcomment',def:'btm_businessdefinition',bname:'btm_kpibusinessname'},
+  act:{process:'btm_parentprocess',name:'btm_activityname',seq:'btm_sequenceorder',type:'btm_activitytype',role:'btm_performerrole',ls:'btm_linkedsystem',sla:'btm_sla',status:'btm_status',desc:'btm_description'},
+  wf:{name:'btm_workflowname',owner:'btm_owner',ver:'btm_version',status:'btm_status',ai:'btm_aireadableflag',desc:'btm_description',bpmn:'btm_bpmnfile'},
+  wfp:{wf:'btm_workflow',proc:'btm_process'},
+  rel:{process:'btm_parentprocess',entity:'btm_entitytype',status:'btm_status',desc:'btm_description'},
+  snap:{process:'btm_parentprocess',type:'btm_snapshottype',acts:'btm_activitiesjson',kpis:'btm_kpisjson',roles:'btm_rolesjson'},
+  drv:{kpi:'btm_kpi',driver:'btm_driverkpi',dir:'btm_impactdirection',weight:'btm_driverweight',order:'btm_investigationorder',desc:'btm_relationshipdescription'},
+  path:{kpi:'btm_kpi',type:'btm_pathtype',process:'btm_process',seq:'btm_sequence',func:'btm_function'},
+  cf:{kpi:'btm_kpi',role:'btm_crossfunctionrole',func:'btm_contributingfunction',type:'btm_contributiontype'},
+  rul:{kpi:'btm_kpi',name:'btm_rulename',op:'btm_conditionoperator',val:'btm_thresholdvalue',dur:'btm_duration',action:'btm_actiontype',owner:'btm_actionowner',due:'btm_duedays',esccond:'btm_escalationcondition',escowner:'btm_escalationowner',appr:'btm_approvalrequired'},
+  pcr:{process:'btm_process',need:'btm_need',comment:'btm_decisioncomment',status:'btm_status'},
+  ent:{name:'btm_entityname',desc:'btm_description',cat:'btm_entitycategory'},
+  funcDept:'hr_department',   // hr_function -> department lookup
+  owningBu:'owningbusinessunit'   // OOB owning-Business-Unit field present on every record
+};
+const idOf = r => r[Object.keys(r).find(k=>/^[a-z0-9_]+id$/.test(k) && !k.includes('_value'))] || r[PRIMARY_ID(r)] || '';
+function PRIMARY_ID(){return '';}
+
+/* choice value -> label maps (1-based, match provisioning); used for edit forms */
+const m = (...a)=>{const o={};a.forEach((l,i)=>o[i+1]=l);return o;};
+const CH = {
+  processClass:{620930000:'Main Process',620930001:'Sub Process'},
+  processStatus:m('Draft','Active','Under Redesign','Retired'),
+  simpleStatus:m('Active','Under Redesign','Retired'),
+  retireStatus:m('Active','Retired'),
+  wfStatus:m('Draft','Active','Retired'),
+  kpiStatus:m('Draft','Pending BI Review','Active','Under Redesign','Retired'),
+  setupPhase:m('Initial Setup','Redesign'),
+  sector:m('BD','Charity','Management','Medical','Non-Medical','Paramedical','RCM','Special Need','Strategy & Transformation','Vocational Qualification'),
+  policyCoverage:m('Advisory','Mandatory'),
+  activityType:m('Manual','Automated','Decision','Hybrid'),
+  linkedSystem:m('PowerApps','Dotcare','CRM Dynamics','External Tool','Zapier / Make','SharePoint','Other'),
+  snapshotType:m('As-Is','To-Be','Implemented'),
+  entityCategory:m('Clinical','Financial','Administrative','Operational','Master Data','Other'),
+  kpiLayer:m('Cause','Driver','Effect'),
+  polarity:m('Higher is Better','Lower is Better'),
+  unit:m('%','Currency (SAR)','Currency (EGP)','Count','Days','Score','Ratio'),
+  thresholdSev:m('Low','Medium','High','Critical'),
+  sourceSystem:m('BI','HMIS','CRM Dynamics','DT','Manual','Other'),
+  refreshFreq:m('Real-time','Hourly','Daily','Weekly','Monthly'),
+  techOwner:m('BI','HMIS Team','CRM Dynamics','DT'),
+  pmHandoff:m('Pending P&M','Measurement Active'),
+  impactDir:m('Positive','Negative'),
+  pathType:m('Primary','Related'),
+  condOperator:m('Above','Below','Between','Equals'),
+  actionType:m('Investigate','Escalate','Alert','Create Task'),
+  pcrStatus:m('Draft','Approved','Rejected'),
+  measurementFreq:m('Daily','Weekly','Monthly','Quarterly','Annually'),
+  region:m('KSA','Egypt'),
+  // existing strategy choices — REAL option values (not 1-based)
+  kpiType:{620930000:'Outcome',620930001:'Output',620930002:'Sub Outcome',620930003:'Sub Output',620930004:'Process',620930005:'Sub Process',620930006:'Input'},
+  aggRule:{989230000:'Percentage',989230001:'Value'},
+  kpiLevel:{620930000:'Old',620930001:'New'},
+  scope:{620930000:'Group',620930001:'KSA',620930002:'Egypt'}
+};
+const optList = map => Object.keys(map).map(k=>({v:+k,l:map[k]}));
+
+/* ============================================================================
+   DATA ACCESS — Xrm.WebApi only
+   ============================================================================ */
+function gid(rec,entity){ const f=entity+'id'; return rec[f] || rec[PRIMARY[entity]+'id'] || rec.activityid || ''; }
+function recId(rec){ for(const k in rec){ if(/id$/i.test(k) && !k.includes('@') && !k.includes('_value') && typeof rec[k]==='string' && /[0-9a-f-]{36}/i.test(rec[k])) return rec[k]; } return ''; }
+function qstr(o){const p=[];if(o.select)p.push('$select='+o.select);if(o.filter)p.push('$filter='+o.filter);if(o.orderby)p.push('$orderby='+o.orderby);if(o.top)p.push('$top='+o.top);return p.length?'?'+p.join('&'):'';}
+async function L(entity,o){ if(!HAS)return []; try{return await host.list(entity,o||{});}catch(e){console.error('list',entity,e);toast('Load failed',(e&&e.message)||entity,true);return [];} }
+async function G(entity,id){ if(!HAS)return null; try{return await host.get(entity,id);}catch(e){console.error('get',entity,e);return null;} }
+async function C(entity,data){ const id=await host.create(entity,data); return String(id||'').replace(/[{}]/g,''); }
+async function U(entity,id,data){ return host.update(entity,id,data); }
+async function D(entity,id){ if(!HAS)return; return host.remove(entity,id); }
+/* @odata.bind using the real navigation-property name discovered from metadata */
+function B(parentEntity,field,targetEntity,id){
+  const nav=(NAVPROP[parentEntity]&&NAVPROP[parentEntity][field])||field;
+  const o={}; o[nav+'@odata.bind']='/'+SET[targetEntity]+'('+String(id).replace(/[{}]/g,'')+')'; return o;
+}
+function clientUrl(){ return HAS ? 'codeapp://dataverse' : ''; }
+function fetchJson(u){ return host.fetchMetadata(u); }
+/* Discover primary-name, primary-id, entity-set and lookup nav-property names — no guessing */
+async function metaBootstrap(){
+  const url=clientUrl(); if(!url)return false;
+  const names=Object.values(T);
+  const efilt=names.map(n=>`LogicalName eq '${n}'`).join(' or ');
+  const ed=await fetchJson(`${url}/api/data/v9.2/EntityDefinitions?$select=LogicalName,PrimaryNameAttribute,PrimaryIdAttribute,EntitySetName&$filter=${encodeURIComponent(efilt)}`);
+  (ed.value||[]).forEach(e=>{ if(e.PrimaryNameAttribute)PRIMARY[e.LogicalName]=e.PrimaryNameAttribute; if(e.EntitySetName)SET[e.LogicalName]=e.EntitySetName; if(e.PrimaryIdAttribute)PID[e.LogicalName]=e.PrimaryIdAttribute; });
+  const writeEnts=[T.process,T.kpi,T.activity,T.workflow,T.wfproc,T.related,T.snapshot,T.driver,T.path,T.crossfn,T.rule,T.pcr];
+  const rfilt=writeEnts.map(e=>`ReferencingEntity eq '${e}'`).join(' or ');
+  try{
+    const rels=await fetchJson(`${url}/api/data/v9.2/RelationshipDefinitions/Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata?$select=ReferencingEntity,ReferencingAttribute,ReferencingEntityNavigationPropertyName&$filter=${encodeURIComponent(rfilt)}`);
+    (rels.value||[]).forEach(r=>{ NAVPROP[r.ReferencingEntity]=NAVPROP[r.ReferencingEntity]||{}; NAVPROP[r.ReferencingEntity][r.ReferencingAttribute]=r.ReferencingEntityNavigationPropertyName; });
+  }catch(e){ console.warn('nav metadata',e); }
+  return true;
+}
+
+/* annotation readers */
+const fv  =(r,f)=>r[f+'@OData.Community.Display.V1.FormattedValue'];
+const lid =(r,f)=>r['_'+f+'_value'];
+const lnm =(r,f)=>r['_'+f+'_value@OData.Community.Display.V1.FormattedValue']||'';
+const nameOf=(entity,r)=>r[PRIMARY[entity]]||r.btm_name||r.strategy_name||r.hr_name||'';
+
+/* reference caches for dropdowns */
+const CACHE={dept:[],func:[],role:[],section:[],process:[],kpi:[],entity:[],workflow:[],bu:[],region:[]};
+/* cr603_region — confirmed lookup from businessunit to crd04_regions (Region). Confirmed working
+   via the _cr603_region_value eq '<id>' filter form in another live app against this same
+   environment, so — unlike every other new field in this file — this one is trusted directly
+   rather than run through runtime discovery. "Group" is a special Region whose label (not a flag
+   column) means the scope spans every Business Unit, so it never narrows the BU list. */
+const F_BU_REGION='cr603_region';
+function isGroupRegion(label){ return (label||'').trim().toLowerCase()==='group'; }
+/* Business Units re-fetch from the server every time the Region filter changes — never a
+   client-side re-filter of an already-loaded list — scoped by _cr603_region_value eq. Falls back
+   to the full CACHE.bu list when no Region (or Group) is selected. */
+let _buByRegion={key:undefined,rows:null};
+async function ensureBuForRegion(){
+  const regionId=APP._suRegion;
+  const region=(CACHE.region||[]).find(r=>recId(r)===regionId);
+  const label=region?nameOf(T.region,region):'';
+  const key=regionId||'';
+  if(_buByRegion.key===key)return;
+  if(!regionId||isGroupRegion(label)){ _buByRegion={key,rows:null}; return; }
+  const rows=await L(T.bu,{select:PRIMARY[T.bu],filter:`_${F_BU_REGION}_value eq ${regionId}`,orderby:PRIMARY[T.bu]});
+  _buByRegion={key,rows};
+}
+async function loadRefs(){
+  if(!HAS)return;
+  [CACHE.dept,CACHE.func,CACHE.role,CACHE.section,CACHE.process,CACHE.kpi,CACHE.entity,CACHE.workflow,CACHE.bu,CACHE.region]=await Promise.all([
+    L(T.dept,{select:PRIMARY[T.dept],orderby:PRIMARY[T.dept]}),
+    L(T.func,{select:`${PRIMARY[T.func]},_${F.funcDept}_value`,orderby:PRIMARY[T.func]}),
+    L(T.role,{select:PRIMARY[T.role],orderby:PRIMARY[T.role]}),
+    L(T.section,{select:PRIMARY[T.section],orderby:PRIMARY[T.section]}),
+    L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.dept}_value,_${F.proc.func}_value,_${F.proc.parent}_value,${F.proc.seq}`}),
+    L(T.kpi,{select:`${PID[T.kpi]},${PRIMARY[T.kpi]},${F.kpi.code},_${F.kpi.dept}_value`}),
+    L(T.entity,{select:`${F.ent.name},${F.ent.cat}`,orderby:F.ent.name}),
+    L(T.workflow,{select:F.wf.name,orderby:F.wf.name}),
+    L(T.bu,{select:PRIMARY[T.bu],orderby:PRIMARY[T.bu]}),
+    L(T.region,{select:PRIMARY[T.region],orderby:PRIMARY[T.region]})
+  ]);
+  bustListCaches();   // underlying records changed → force list views to refetch once
+}
+const deptNameOf=id=>{const d=(CACHE.dept||[]).find(x=>recId(x)===id);return d?nameOf(T.dept,d):'';};
+/* List datasets are fetched once per context and reused; typing filters them in memory (no refetch) */
+let _kpiCache={key:null,rows:null};
+let _procCache={key:null,proc:null,pcrs:null};
+let _jdCache={roles:null,funcs:null};
+let _entCache={rows:null,use:null};
+let _wfCache={rows:null,use:null};
+let _kcatCache={key:null,rows:null};
+let _bindCache={key:null,kpis:null,bindings:null};
+function bustListCaches(){_kpiCache.key=null;_procCache.key=null;_jdCache.roles=null;_entCache.rows=null;_wfCache.rows=null;_kcatCache.key=null;_bindCache.key=null;}
+const refName=(entity,id)=>{const r=(CACHE[cacheKey(entity)]||[]).find(x=>recId(x)===id);return r?nameOf(entity,r):'';};
+/* Process pickers: filter by dept/func, label with Main/Sub */
+const procSeqOf=p=>{const s=p[F.proc.seq];return (s==null||s==='')?9999:+s;};
+const procIsSub=p=>p[F.proc.cls]===620930001;
+function procOptsFiltered(deptId,funcId,selected,onlyMains,excludeId){
+  return (CACHE.process||[]).filter(p=>{const pid=recId(p);
+      if(selected&&pid===selected)return true;          // always keep the current selection visible
+      if(excludeId&&pid===excludeId)return false;
+      if(onlyMains&&procIsSub(p))return false;
+      if(deptId&&lid(p,F.proc.dept)!==deptId)return false;
+      if(funcId&&lid(p,F.proc.func)!==funcId)return false;return true;})
+    .sort((a,b)=>procSeqOf(a)-procSeqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b)))
+    .map(p=>{const pid=recId(p);return `<option value="${pid}" ${selected===pid?'selected':''}>${esc(nameOf(T.process,p))} · ${procIsSub(p)?'Sub':'Main'}</option>`;}).join('');
+}
+function mainProcOpts(funcId,excludeId){
+  return (CACHE.process||[]).filter(p=>!procIsSub(p)&&(!funcId||lid(p,F.proc.func)===funcId)&&recId(p)!==excludeId)
+    .sort((a,b)=>procSeqOf(a)-procSeqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b)))
+    .map(p=>({id:recId(p),label:nameOf(T.process,p)+(p[F.proc.code]?' · '+p[F.proc.code]:'')}));
+}
+/* Lightweight searchable single-select (type to filter by name) */
+const SS_OPTS={};
+function searchableSelect(id,opts,selectedId,placeholder){
+  SS_OPTS[id]=opts;const sel=opts.find(o=>o.id===selectedId);
+  return `<div class="ss-wrap"><input id="${id}_q" class="ss-input" autocomplete="off" placeholder="${esc(placeholder||'Search…')}" value="${sel?esc(sel.label):''}" oninput="ssFilter('${id}')" onfocus="ssFilter('${id}')" onblur="setTimeout(function(){ssHide('${id}');},180)"><input type="hidden" id="${id}" value="${selectedId||''}"><div class="ss-list" id="${id}_list"></div></div>`;
+}
+function ssFilter(id){const qi=document.getElementById(id+'_q');if(!qi)return;const q=(qi.value||'').trim().toLowerCase();const opts=SS_OPTS[id]||[];const list=document.getElementById(id+'_list');if(!list)return;const f=opts.filter(o=>o.label.toLowerCase().includes(q)).slice(0,60);list.innerHTML=f.length?f.map(o=>`<div class="ss-opt" onmousedown="ssPick('${id}','${o.id}')">${esc(o.label)}</div>`).join(''):'<div class="ss-empty">No match</div>';list.style.display='block';}
+function ssPick(id,oid){const o=(SS_OPTS[id]||[]).find(x=>x.id===oid);const h=document.getElementById(id),qi=document.getElementById(id+'_q');if(h)h.value=oid;if(qi)qi.value=o?o.label:'';ssHide(id);}
+function ssHide(id){const l=document.getElementById(id+'_list');if(l)l.style.display='none';}
+/* One shared dropdown node, appended to <body>, reused by every combo — see the .cmb-portal CSS
+   comment for why (escapes clipping by overflow:hidden ancestors like .table-wrap). Only one combo
+   can be open at a time (matches native <select> behavior), tracked via _cmbActive. */
+let _cmbPortal=null,_cmbActive=null;
+function cmbPortal(){
+  if(_cmbPortal)return _cmbPortal;
+  _cmbPortal=document.createElement('div');
+  _cmbPortal.className='cmb-list cmb-portal';
+  document.body.appendChild(_cmbPortal);
+  _cmbPortal.addEventListener('mousedown',function(e){
+    if(!_cmbActive)return;
+    const d=e.target&&e.target.closest?e.target.closest('.cmb-opt'):null; if(!d)return;
+    e.preventDefault();
+    const {sel,input}=_cmbActive; const i=+d.getAttribute('data-i');
+    if(sel.selectedIndex!==i){sel.selectedIndex=i;try{sel.dispatchEvent(new Event('change',{bubbles:true}));}catch(_){}}
+    cmbSync(sel,input); cmbHide();
+  });
+  // Close on a page/ancestor scroll (the anchor input moved, so the portal's position is stale) —
+  // but NOT when the scroll event is the dropdown list's own internal scrolling (long lists like
+  // Function's 300+ options need to scroll within themselves without closing).
+  window.addEventListener('scroll',function(e){
+    if(_cmbPortal && e.target && (e.target===_cmbPortal || (_cmbPortal.contains&&_cmbPortal.contains(e.target)))) return;
+    cmbHide();
+  },true);
+  window.addEventListener('resize',cmbHide);
+  return _cmbPortal;
+}
+function cmbSync(sel,input){const o=sel.options[sel.selectedIndex];input.value=(o&&(o.value===''||o.value==null))?'':(o?o.text:'');}
+function cmbHide(){if(_cmbPortal)_cmbPortal.style.display='none';_cmbActive=null;}
+/* Wraps the matched substring in <mark> so a live search visibly narrows/highlights as you type,
+   instead of the list just silently getting shorter — the confirmation that it IS filtering. */
+function cmbHighlight(text,q){
+  if(!q)return esc(text);
+  const idx=text.toLowerCase().indexOf(q);
+  if(idx<0)return esc(text);
+  return esc(text.slice(0,idx))+'<mark>'+esc(text.slice(idx,idx+q.length))+'</mark>'+esc(text.slice(idx+q.length));
+}
+function cmbDraw(sel,input,q){
+  const portal=cmbPortal();
+  q=(q||'').toLowerCase();
+  const total=sel.options.length;
+  const matches=[];
+  for(let i=0;i<total;i++){const t=sel.options[i].text;if(!q||t.toLowerCase().indexOf(q)>=0)matches.push(i);}
+  const optHtml=matches.map(i=>`<div class="cmb-opt${i===sel.selectedIndex?' sel':''}" data-i="${i}">${cmbHighlight(sel.options[i].text,q)}</div>`).join('');
+  // Live match count while actively typing — feedback on what's happening now, not an upfront
+  // instructional blurb the user has to read before they've done anything.
+  const countFoot=(q&&matches.length)?`<div class="cmb-hint count">${matches.length} match${matches.length===1?'':'es'}</div>`:'';
+  portal.innerHTML=(optHtml||'<div class="cmb-empty">No match</div>')+countFoot;
+  const r=input.getBoundingClientRect();
+  portal.style.left=Math.round(r.left)+'px';
+  portal.style.top=Math.round(r.bottom+3)+'px';
+  portal.style.width=Math.round(Math.max(r.width,160))+'px';
+  portal.style.display='block';
+  _cmbActive={sel,input};
+}
+/* Upgrade every native <select> into a searchable combo (keeps the real <select> for value reads + onchange) */
+function buildCombo(sel){
+  if(!sel||sel.getAttribute('data-enh')||sel.disabled||sel.multiple)return;
+  sel.setAttribute('data-enh','1');
+  const inField=!!(sel.closest&&sel.closest('.field'));
+  const isCtx=!!(sel.closest&&sel.closest('.ctx-chip'));
+  const w=sel.offsetWidth;
+  const wrap=document.createElement('div');wrap.className='cmb';
+  if(!inField&&!isCtx&&w>20)wrap.style.width=w+'px';
+  sel.parentNode.insertBefore(wrap,sel);wrap.appendChild(sel);sel.style.display='none';
+  const input=document.createElement('input');input.type='text';input.className='cmb-input';input.setAttribute('autocomplete','off');
+  wrap.appendChild(input);
+  const phOpt=Array.prototype.filter.call(sel.options,function(o){return o.value===''||o.value==null;})[0];
+  if(phOpt)input.placeholder=phOpt.text;                 // empty-value option becomes a dimmed placeholder
+  const sync=()=>cmbSync(sel,input);
+  input.addEventListener('focus',function(){cmbDraw(sel,input,'');setTimeout(function(){try{input.select();}catch(e){}},0);});
+  // Belt-and-suspenders: a click on an input that's already focused (e.g. clicked once, list
+  // closed itself, clicked again) doesn't re-fire 'focus' in every browser/embedding context, so
+  // clicking must reliably reopen the list on its own too, not depend solely on the focus event.
+  input.addEventListener('click',function(){cmbDraw(sel,input,input.value);});
+  input.addEventListener('input',function(){cmbDraw(sel,input,input.value);});
+  input.addEventListener('keydown',function(e){if(e.key==='Escape'){cmbHide();sync();input.blur();}});
+  input.addEventListener('blur',function(){setTimeout(function(){cmbHide();sync();},170);});
+  sync();
+}
+let _enhBusy=false,_enhQ=false;
+function enhanceSelects(rootEl){if(_enhBusy)return;_enhBusy=true;try{const r=rootEl||document;const sels=r.querySelectorAll?r.querySelectorAll('select:not([data-enh])'):[];Array.prototype.forEach.call(sels,buildCombo);}catch(e){}finally{_enhBusy=false;}}
+function queueEnhance(){if(_enhQ)return;_enhQ=true;const run=function(){_enhQ=false;enhanceSelects(document);};(window.requestAnimationFrame||function(f){setTimeout(f,16);})(run);}
+function initSelectSearch(){try{enhanceSelects(document);const mo=new MutationObserver(function(muts){for(let i=0;i<muts.length;i++){if(muts[i].addedNodes&&muts[i].addedNodes.length){queueEnhance();break;}}});mo.observe(document.body,{childList:true,subtree:true});}catch(e){}}
+function cacheKey(entity){return entity===T.dept?'dept':entity===T.func?'func':entity===T.role?'role':entity===T.section?'section':entity===T.process?'process':entity===T.kpi?'kpi':entity===T.entity?'entity':entity===T.region?'region':entity===T.bu?'bu':'';}
+
+/* ============================================================================
+   APP STATE + UI helpers
+   ============================================================================ */
+const APP={ ctx:{dept:'',func:''}, user:'', userId:'', _suRegion:'', _suBu:'' };
+const $=s=>document.querySelector(s);
+const root=()=>mount;
+const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const go=h=>{location.hash=h;};
+const fmtDate=s=>{if(!s)return '—';try{return new Date(s).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});}catch(e){return s;}};
+
+function toast(title,msg,err){const t=document.createElement('div');t.className='toast'+(err?' err':'');t.innerHTML=`<div class="toast-mark">${err?UIICON.warn:UIICON.success}</div><div><strong>${esc(title)}</strong><span>${esc(msg||'')}</span></div>`;document.body.appendChild(t);setTimeout(()=>t.remove(),3800);}
+/* Re-entrancy guard: disables the clicked button + shows a spinner so a record can't be created twice by double-clicking */
+let BUSY=false;
+async function once(btn,fn,...args){
+  if(BUSY)return;
+  BUSY=true; let label;
+  if(btn){label=btn.innerHTML;btn.disabled=true;btn.classList.add('loading');btn.innerHTML='<span class="spin"></span>'+(btn.textContent.trim()||'Working…');}
+  try{ await fn(...args); }
+  catch(e){ toast('Action failed',(e&&e.message)||'',true); }
+  finally{ BUSY=false; if(btn&&document.body.contains(btn)){btn.disabled=false;btn.classList.remove('loading');btn.innerHTML=label;} }
+}
+/* CSV helpers (client-side only — no flows) */
+function csvCell(v){v=(v==null?'':String(v));return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}
+function toCsv(rows){return rows.map(r=>r.map(csvCell).join(',')).join('\r\n');}
+function parseCsv(text){
+  const rows=[];let i=0,field='',row=[],q=false;text=text.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
+  while(i<text.length){const c=text[i];
+    if(q){ if(c==='"'){ if(text[i+1]==='"'){field+='"';i+=2;continue;} q=false;i++;continue;} field+=c;i++;continue; }
+    if(c==='"'){q=true;i++;continue;}
+    if(c===','){row.push(field);field='';i++;continue;}
+    if(c==='\n'){row.push(field);rows.push(row);row=[];field='';i++;continue;}
+    field+=c;i++;
+  }
+  if(field!==''||row.length){row.push(field);rows.push(row);}
+  return rows.filter(r=>r.length&&!(r.length===1&&r[0]===''));
+}
+function downloadFile(name,text,mime){const b=new Blob([text],{type:mime||'text/csv;charset=utf-8'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500);}
+function chVal(map,label){const t=String(label==null?'':label).trim().toLowerCase();for(const k in map)if(String(map[k]).trim().toLowerCase()===t)return +k;return undefined;}
+function resolveRef(entity,name){const t=String(name==null?'':name).trim().toLowerCase();if(!t)return '';const r=(CACHE[cacheKey(entity)]||[]).find(x=>nameOf(entity,x).trim().toLowerCase()===t);return r?recId(r):'';}
+/* ---- Minimal XLSX (multi-sheet, dropdown data-validation) — write & read, no external libs ---- */
+let _CRCT;
+function crc32(buf){if(!_CRCT){_CRCT=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?(0xEDB88320^(c>>>1)):(c>>>1);_CRCT[n]=c>>>0;}}let crc=0xFFFFFFFF;for(let i=0;i<buf.length;i++)crc=(crc>>>8)^_CRCT[(crc^buf[i])&255];return (crc^0xFFFFFFFF)>>>0;}
+function xmlEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));}
+function colLetter(n){let s='';n++;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26);}return s;}
+function cellXml(ref,v){if(v==null||v==='')return `<c r="${ref}"/>`;if(typeof v==='number'&&isFinite(v))return `<c r="${ref}"><v>${v}</v></c>`;return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(String(v))}</t></is></c>`;}
+function sheetXml(rows,valid){
+  let body='';rows.forEach((row,r)=>{body+=`<row r="${r+1}">`+row.map((v,ci)=>cellXml(colLetter(ci)+(r+1),v)).join('')+'</row>';});
+  let dv='';if(valid&&valid.length)dv='<dataValidations count="'+valid.length+'">'+valid.map(v=>`<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" sqref="${v.sqref}"><formula1>${xmlEsc(v.formula)}</formula1></dataValidation>`).join('')+'</dataValidations>';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData>${dv}</worksheet>`;
+}
+function xlsxWrite(sheets){
+  const enc=new TextEncoder();
+  const parts=[];
+  parts.push(['[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>']);
+  parts.push(['_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>']);
+  parts.push(['xl/workbook.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>`<sheet name="${xmlEsc(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>']);
+  parts.push(['xl/_rels/workbook.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+'</Relationships>']);
+  sheets.forEach((s,i)=>parts.push(['xl/worksheets/sheet'+(i+1)+'.xml',sheetXml(s.rows,s.validations)]));
+  const entries=parts.map(p=>({name:p[0],data:enc.encode(p[1])}));
+  return zipStored(entries);
+}
+function zipStored(entries){
+  const u16=n=>[n&255,(n>>8)&255],u32=n=>[n&255,(n>>8)&255,(n>>16)&255,(n>>24)&255];
+  const chunks=[],central=[];let offset=0;
+  for(const e of entries){const name=new TextEncoder().encode(e.name),data=e.data,crc=crc32(data);
+    const local=[0x50,0x4b,0x03,0x04].concat(u16(20),u16(0),u16(0),u16(0),u16(0),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0));
+    chunks.push(new Uint8Array(local),name,data);
+    central.push(new Uint8Array([0x50,0x4b,0x01,0x02].concat(u16(20),u16(20),u16(0),u16(0),u16(0),u16(0),u32(crc),u32(data.length),u32(data.length),u16(name.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(offset))));
+    central.push(name);
+    offset+=local.length+name.length+data.length;
+  }
+  let cdSize=0;central.forEach(c=>cdSize+=c.length);
+  const eocd=new Uint8Array([0x50,0x4b,0x05,0x06].concat(u16(0),u16(0),u16(entries.length),u16(entries.length),u32(cdSize),u32(offset),u16(0)));
+  const all=chunks.concat(central,[eocd]);let total=0;all.forEach(c=>total+=c.length);
+  const out=new Uint8Array(total);let p=0;all.forEach(c=>{out.set(c,p);p+=c.length;});return out;
+}
+async function inflateRaw(bytes){
+  if(typeof DecompressionStream==='undefined')throw new Error('Your browser cannot read compressed .xlsx. Re-save the file as CSV and import that.');
+  const ds=new DecompressionStream('deflate-raw');
+  const ab=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+  const stream=new Blob([ab]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function _r16(b,o){return b[o]|(b[o+1]<<8);}
+function _r32(b,o){return (b[o]|(b[o+1]<<8)|(b[o+2]<<16)|(b[o+3]<<24))>>>0;}
+function parseZip(bytes){
+  let i=bytes.length-22;for(;i>=0;i--)if(bytes[i]===0x50&&bytes[i+1]===0x4b&&bytes[i+2]===0x05&&bytes[i+3]===0x06)break;
+  if(i<0)throw new Error('Not a valid .xlsx file');
+  const count=_r16(bytes,i+10),cdOff=_r32(bytes,i+16);const entries={};let p=cdOff;const dec=new TextDecoder();
+  for(let n=0;n<count;n++){const method=_r16(bytes,p+10),compSize=_r32(bytes,p+20),nameLen=_r16(bytes,p+28),extraLen=_r16(bytes,p+30),commLen=_r16(bytes,p+32),lho=_r32(bytes,p+42);
+    const name=dec.decode(bytes.subarray(p+46,p+46+nameLen));
+    const lNameLen=_r16(bytes,lho+26),lExtra=_r16(bytes,lho+28),dataStart=lho+30+lNameLen+lExtra;
+    entries[name]={method,data:bytes.subarray(dataStart,dataStart+compSize)};
+    p+=46+nameLen+extraLen+commLen;
+  }
+  return entries;
+}
+async function xlsxRead(ab){
+  const bytes=new Uint8Array(ab),raw=parseZip(bytes),files={},dec=new TextDecoder();
+  for(const name in raw){const e=raw[name];files[name]=dec.decode(e.method===8?await inflateRaw(e.data):e.data);}
+  const dom=new DOMParser();
+  const wb=dom.parseFromString(files['xl/workbook.xml'],'application/xml');
+  const rels=dom.parseFromString(files['xl/_rels/workbook.xml.rels'],'application/xml');
+  const rid={};Array.from(rels.getElementsByTagName('Relationship')).forEach(r=>rid[r.getAttribute('Id')]=r.getAttribute('Target'));
+  const shared=[];if(files['xl/sharedStrings.xml']){const ss=dom.parseFromString(files['xl/sharedStrings.xml'],'application/xml');Array.from(ss.getElementsByTagName('si')).forEach(si=>{shared.push(Array.from(si.getElementsByTagName('t')).map(t=>t.textContent).join(''));});}
+  const out={};
+  Array.from(wb.getElementsByTagName('sheet')).forEach(sh=>{
+    const name=sh.getAttribute('name');const rId=sh.getAttribute('r:id')||sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id');
+    let tgt=rid[rId]||'';if(!tgt)return;if(tgt.charAt(0)==='/')tgt=tgt.slice(1);else tgt='xl/'+tgt;
+    const ws=dom.parseFromString(files[tgt]||'<x/>','application/xml');
+    out[name]=parseSheet(ws,shared);
+  });
+  return out;
+}
+function colIdx(ref){let s=ref.replace(/[0-9]/g,''),n=0;for(let i=0;i<s.length;i++)n=n*26+(s.charCodeAt(i)-64);return n-1;}
+function parseSheet(ws,shared){
+  const rows=[];Array.from(ws.getElementsByTagName('row')).forEach(rw=>{
+    const arr=[];Array.from(rw.getElementsByTagName('c')).forEach(c=>{
+      const ref=c.getAttribute('r')||'',ci=ref?colIdx(ref):arr.length,t=c.getAttribute('t');let val='';
+      if(t==='inlineStr'){const tn=c.getElementsByTagName('t');val=tn.length?tn[0].textContent:'';}
+      else{const vn=c.getElementsByTagName('v');const raw=vn.length?vn[0].textContent:'';if(t==='s')val=shared[+raw]!=null?shared[+raw]:'';else val=raw;}
+      arr[ci]=val;
+    });
+    for(let i=0;i<arr.length;i++)if(arr[i]==null)arr[i]='';
+    rows.push(arr);
+  });
+  return rows;
+}
+function downloadBytes(name,bytes){const b=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500);}
+/* KPI export/import — all mandatory KPI metadata, round-trippable CSV (id is the key) */
+function KCOLS(){return [
+  {h:'id',exp:k=>recId(k),key:true},
+  {h:'KPI Code',exp:k=>k[F.kpi.code]||''},
+  {h:'KPI Name',exp:k=>k[PRIMARY[T.kpi]]||'',imp:(p,v)=>{if(v!=='')p[PRIMARY[T.kpi]]=v;}},
+  {h:'KPI Business Name',exp:k=>k[F.kpi.bname]||'',imp:(p,v)=>{p[F.kpi.bname]=v;}},
+  {h:'Business Definition',exp:k=>k[F.kpi.def]||'',imp:(p,v)=>{p[F.kpi.def]=v;}},
+  {h:'KPI Type',exp:k=>CH.kpiType[k[F.kpi.ktype]]||'',imp:(p,v)=>{const x=chVal(CH.kpiType,v);if(x!=null)p[F.kpi.ktype]=x;}},
+  {h:'KPI Layer',exp:k=>CH.kpiLayer[k[F.kpi.layer]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLayer,v);if(x!=null)p[F.kpi.layer]=x;}},
+  {h:'Polarity',exp:k=>CH.polarity[k[F.kpi.pol]]||'',imp:(p,v)=>{const x=chVal(CH.polarity,v);if(x!=null)p[F.kpi.pol]=x;}},
+  {h:'Department',exp:k=>lnm(k,F.kpi.dept)||'',impRef:{field:F.kpi.dept,entity:T.dept}},
+  {h:'Function',exp:k=>lnm(k,F.kpi.func)||'',impRef:{field:F.kpi.func,entity:T.func}},
+  {h:'Section',exp:k=>lnm(k,F.kpi.section)||'',impRef:{field:F.kpi.section,entity:T.section}},
+  {h:'Process',exp:k=>lnm(k,F.kpi.process)||'',impRef:{field:F.kpi.process,entity:T.process}},
+  {h:'KPI Formula',exp:k=>k[F.kpi.formula]||'',imp:(p,v)=>{p[F.kpi.formula]=v;}},
+  {h:'Unit of Measure',exp:k=>CH.unit[k[F.kpi.unit]]||'',imp:(p,v)=>{const x=chVal(CH.unit,v);if(x!=null)p[F.kpi.unit]=x;}},
+  {h:'Aggregation Rule',exp:k=>CH.aggRule[k[F.kpi.agg]]||'',imp:(p,v)=>{const x=chVal(CH.aggRule,v);if(x!=null)p[F.kpi.agg]=x;}},
+  {h:'Threshold Severity',exp:k=>CH.thresholdSev[k[F.kpi.sev]]||'',imp:(p,v)=>{const x=chVal(CH.thresholdSev,v);if(x!=null)p[F.kpi.sev]=x;}},
+  {h:'Source System',exp:k=>CH.sourceSystem[k[F.kpi.src]]||'',imp:(p,v)=>{const x=chVal(CH.sourceSystem,v);if(x!=null)p[F.kpi.src]=x;}},
+  {h:'Data Source (Fact)',exp:k=>k[F.kpi.dsfact]||'',imp:(p,v)=>{p[F.kpi.dsfact]=v;}},
+  {h:'Refresh Frequency',exp:k=>CH.refreshFreq[k[F.kpi.ref]]||'',imp:(p,v)=>{const x=chVal(CH.refreshFreq,v);if(x!=null)p[F.kpi.ref]=x;}},
+  {h:'Measurement Frequency',exp:k=>CH.measurementFreq[k[F.kpi.mfreq]]||'',imp:(p,v)=>{const x=chVal(CH.measurementFreq,v);if(x!=null)p[F.kpi.mfreq]=x;}},
+  {h:'Tech Owner',exp:k=>CH.techOwner[k[F.kpi.tech]]||'',imp:(p,v)=>{const x=chVal(CH.techOwner,v);if(x!=null)p[F.kpi.tech]=x;}},
+  {h:'Region',exp:k=>CH.region[k[F.kpi.region]]||'',imp:(p,v)=>{const x=chVal(CH.region,v);if(x!=null)p[F.kpi.region]=x;}},
+  {h:'KPI Level',exp:k=>CH.kpiLevel[k[F.kpi.level]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLevel,v);if(x!=null)p[F.kpi.level]=x;}},
+  {h:'Status',exp:k=>CH.kpiStatus[k[F.kpi.status]]||'',imp:(p,v)=>{const x=chVal(CH.kpiStatus,v);if(x!=null)p[F.kpi.status]=x;}}
+];}
+const CHOICE_DEFS=()=>[['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],['Threshold Severity',CH.thresholdSev],['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',CH.kpiStatus],['Impact',CH.impactDir]];
+const KVALID={'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Threshold Severity':{ch:'Threshold Severity'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
+async function exportKpis(){
+  const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+  let all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
+  const q=(APP._ksearch||'').trim().toLowerCase();
+  if(q)all=all.filter(k=>nameOf(T.kpi,k).toLowerCase().includes(q)||String(k[F.kpi.code]||'').toLowerCase().includes(q));
+  if(!all.length){toast('Nothing to export','No KPIs in the current filter',true);return;}
+  const kcols=KCOLS(),kHeader=kcols.map(c=>c.h),kRows=all.map(k=>kcols.map(c=>c.exp(k)));
+  // driver bindings whose target KPI is in the exported set
+  const kpiIds=new Set(all.map(recId));
+  const drvAll=await L(T.driver,{});
+  const drv=drvAll.filter(d=>kpiIds.has(lid(d,F.drv.kpi)));
+  const dHeader=['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %','Investigation Order','Relationship'];
+  const dRows=drv.map(d=>[recId(d),lnm(d,F.drv.kpi),lid(d,F.drv.kpi),lnm(d,F.drv.driver),lid(d,F.drv.driver),CH.impactDir[d[F.drv.dir]]||'',d[F.drv.weight]!=null?+d[F.drv.weight]:'',d[F.drv.order]!=null?+d[F.drv.order]:'',d[F.drv.desc]||'']);
+  // reference data
+  const refDept=(CACHE.dept||[]).map(r=>nameOf(T.dept,r)),refFunc=(CACHE.func||[]).map(r=>nameOf(T.func,r)),refSection=(CACHE.section||[]).map(r=>nameOf(T.section,r)),refProcess=(CACHE.process||[]).map(r=>nameOf(T.process,r)),refKpi=all.map(k=>nameOf(T.kpi,k));
+  const refMap={Ref_Dept:refDept,Ref_Func:refFunc,Ref_Section:refSection,Ref_Process:refProcess};
+  const CD=CHOICE_DEFS(),chCol=name=>CD.findIndex(x=>x[0]===name),chLen=name=>Object.keys(CD[chCol(name)][1]).length;
+  // validations on KPIs sheet
+  const kValid=[];
+  kHeader.forEach((h,i)=>{const def=KVALID[h];if(!def)return;const L=colLetter(i);let formula;
+    if(def.ref){const len=refMap[def.ref].length;if(!len)return;formula=`${def.ref}!$A$2:$A$${len+1}`;}
+    else{const ci=chCol(def.ch);if(ci<0)return;formula=`Ref_Choices!$${colLetter(ci)}$2:$${colLetter(ci)}$${chLen(def.ch)+1}`;}
+    kValid.push({sqref:`${L}2:${L}1000`,formula});});
+  // validations on Drivers sheet
+  const dValid=[];
+  ['KPI','Driver KPI'].forEach(h=>{if(!refKpi.length)return;const L=colLetter(dHeader.indexOf(h));dValid.push({sqref:`${L}2:${L}1000`,formula:`Ref_KPI!$A$2:$A$${refKpi.length+1}`});});
+  (function(){const L=colLetter(dHeader.indexOf('Impact')),ci=chCol('Impact');dValid.push({sqref:`${L}2:${L}1000`,formula:`Ref_Choices!$${colLetter(ci)}$2:$${colLetter(ci)}$${chLen('Impact')+1}`});})();
+  // Ref_Choices sheet (one column per list)
+  const maxLen=Math.max(...CD.map(x=>Object.keys(x[1]).length));
+  const choiceRows=[CD.map(x=>x[0])];
+  for(let r=0;r<maxLen;r++)choiceRows.push(CD.map(x=>{const vals=Object.values(x[1]);return vals[r]!=null?vals[r]:'';}));
+  const sheets=[
+    {name:'KPIs',rows:[kHeader].concat(kRows),validations:kValid},
+    {name:'Drivers',rows:[dHeader].concat(dRows),validations:dValid},
+    {name:'Ref_Dept',rows:[['Department']].concat(refDept.map(x=>[x]))},
+    {name:'Ref_Func',rows:[['Function']].concat(refFunc.map(x=>[x]))},
+    {name:'Ref_Section',rows:[['Section']].concat(refSection.map(x=>[x]))},
+    {name:'Ref_Process',rows:[['Process']].concat(refProcess.map(x=>[x]))},
+    {name:'Ref_KPI',rows:[['KPI']].concat(refKpi.map(x=>[x]))},
+    {name:'Ref_Choices',rows:choiceRows}
+  ];
+  downloadBytes('BTM_KPIs_'+new Date().toISOString().slice(0,10)+'.xlsx',xlsxWrite(sheets));
+  toast('Exported',all.length+' KPI(s) + '+drv.length+' driver link(s) · edit with the dropdowns, then re-import');
+}
+function triggerKpiImport(){const i=document.getElementById('kpiImportFile');if(i){i.value='';i.click();}}
+let IMPORT_CANCEL=false;
+function importProgressModal(total){
+  closeOverlay();
+  const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal" style="max-width:480px">
+    <div class="modal-head"><h3>Importing KPIs</h3></div>
+    <div class="modal-body">
+      <div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div>
+      <div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} row(s)…</div>
+      <div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div>
+      <div id="imp-errors"></div>
+    </div>
+    <div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="IMPORT_CANCEL=true;this.disabled=true;this.textContent='Cancelling…'">Cancel import</button></div>
+  </div>`;
+  document.body.appendChild(o);
+}
+function updateImportProgress(done,total,c){
+  const pct=total?Math.round(done/total*100):0;
+  const bar=document.getElementById('imp-bar');if(bar)bar.style.width=pct+'%';
+  const s=document.getElementById('imp-status');if(s)s.textContent=`Processing row ${done} of ${total} (${pct}%)`;
+  const cc=document.getElementById('imp-counts');if(cc)cc.innerHTML=`<span class="badge teal"><i></i>${c.created} created</span><span class="badge teal"><i></i>${c.updated} updated</span><span class="badge grey">${c.skipped} skipped</span>${c.failed?`<span class="badge red"><i></i>${c.failed} failed</span>`:''}`;
+}
+function finishImportProgress(r){
+  const bar=document.getElementById('imp-bar');if(bar){bar.style.width='100%';bar.classList.add(r.cancelled?'cancel':'done');}
+  const s=document.getElementById('imp-status');if(s)s.textContent=r.cancelled?`Cancelled after ${r.done} of ${r.total} row(s)`:`Finished — processed ${r.done} of ${r.total} row(s)`;
+  const cc=document.getElementById('imp-counts');if(cc)cc.innerHTML=`<span class="badge teal"><i></i>${r.created} created</span><span class="badge teal"><i></i>${r.updated} updated</span><span class="badge grey">${r.skipped} skipped</span>${r.failed?`<span class="badge red"><i></i>${r.failed} failed</span>`:''}`;
+  const er=document.getElementById('imp-errors');
+  if(er&&r.errors&&r.errors.length)er.innerHTML=`<div style="margin-top:12px;max-height:140px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;color:var(--text-secondary)">${r.errors.slice(0,50).map(esc).join('<br>')}${r.errors.length>50?`<br>…and ${r.errors.length-50} more`:''}</div>`;
+  const foot=document.getElementById('imp-foot');
+  if(foot)foot.innerHTML=`<span></span><button class="btn primary" onclick="closeOverlay();viewKpis()">Close</button>`;
+}
+async function importKpis(file){
+  if(!file||BUSY)return;
+  let ab;try{ab=await file.arrayBuffer();}catch(e){toast('Read failed',(e&&e.message)||'',true);return;}
+  const bytes=new Uint8Array(ab);
+  let kpiRows,drvRows=null;
+  if(bytes[0]===0x50&&bytes[1]===0x4b){
+    let sheets;try{sheets=await xlsxRead(ab);}catch(e){toast('Could not read .xlsx',(e&&e.message)||'',true);return;}
+    kpiRows=sheets['KPIs'];drvRows=sheets['Drivers']||null;
+    if(!kpiRows){toast('No "KPIs" sheet','Export first, then edit and re-import',true);return;}
+  } else { kpiRows=parseCsv(new TextDecoder().decode(bytes)); }
+  if(!kpiRows||kpiRows.length<2){toast('Empty file','Need a header row plus data',true);return;}
+  const cols=KCOLS(),kHead=kpiRows[0].map(h=>String(h).trim());
+  const kidx={};cols.forEach(c=>kidx[c.h]=kHead.findIndex(h=>h.toLowerCase()===c.h.toLowerCase()));
+  const kData=kpiRows.slice(1).filter(r=>r.some(c=>String(c).trim()!==''));
+  // drivers
+  let dHead=[],didx={},dData=[];
+  if(drvRows&&drvRows.length>1){dHead=drvRows[0].map(h=>String(h).trim());
+    ['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %','Investigation Order','Relationship'].forEach(h=>didx[h]=dHead.findIndex(x=>x.toLowerCase()===h.toLowerCase()));
+    dData=drvRows.slice(1).filter(r=>r.some(c=>String(c).trim()!==''));}
+  const total=kData.length+dData.length;
+  if(!total){toast('No data rows','',true);return;}
+  BUSY=true;IMPORT_CANCEL=false;importProgressModal(total);
+  let updated=0,created=0,skipped=0,failed=0,done=0;const errors=[];
+  const tick=()=>{done++;updateImportProgress(done,total,{updated,created,skipped,failed});return new Promise(res=>setTimeout(res,0));};
+  try{
+    // KPIs
+    for(let r=0;r<kData.length;r++){
+      if(IMPORT_CANCEL)break;
+      const row=kData[r],rowNo=r+2,id=kidx['id']>=0?String(row[kidx['id']]||'').trim():'';
+      const p={};
+      cols.forEach(c=>{const ci=kidx[c.h];if(ci<0)return;const v=String(row[ci]||'').trim();
+        if(c.imp)c.imp(p,v);else if(c.impRef&&v){const rid=resolveRef(c.impRef.entity,v);if(rid)Object.assign(p,B(T.kpi,c.impRef.field,c.impRef.entity,rid));}});
+      try{
+        if(id&&/[0-9a-f-]{36}/i.test(id)){if(!Object.keys(p).length){skipped++;errors.push('KPI row '+rowNo+': nothing to update');}else{await U(T.kpi,id,p);updated++;}}
+        else{if(!p[PRIMARY[T.kpi]]){skipped++;errors.push('KPI row '+rowNo+': no KPI Name — skipped');}
+          else{if(p[F.kpi.status]==null)p[F.kpi.status]=1;if(p[F.kpi.phase]==null)p[F.kpi.phase]=1;
+            const kid=await C(T.kpi,p);
+            try{const sv=await G(T.kpi,kid);const code=sv&&sv[F.kpi.code]?sv[F.kpi.code]:('KPI-'+kid.slice(0,6));const fn=lnm(sv||{},F.kpi.func)||'Fn';const cu={};cu[F.kpi.ctx]='KPI_Context_'+code+'_'+fn;await U(T.kpi,kid,cu);}catch(e){}
+            created++;}}
+      }catch(e){failed++;errors.push('KPI row '+rowNo+': '+((e&&e.message)||'error'));}
+      await tick();
+    }
+    // Drivers
+    for(let r=0;r<dData.length;r++){
+      if(IMPORT_CANCEL)break;
+      const row=dData[r],rowNo=r+2,g=h=>didx[h]>=0?String(row[didx[h]]||'').trim():'';
+      let target=g('KPI id');if(!/[0-9a-f-]{36}/i.test(target))target=resolveRef(T.kpi,g('KPI'));
+      let driver=g('Driver KPI id');if(!/[0-9a-f-]{36}/i.test(driver))driver=resolveRef(T.kpi,g('Driver KPI'));
+      if(!target||!driver){skipped++;errors.push('Driver row '+rowNo+': KPI or Driver KPI not found');await tick();continue;}
+      const p={};const dir=chVal(CH.impactDir,g('Impact'));if(dir!=null)p[F.drv.dir]=dir;
+      const w=g('Weight %');if(w!=='')p[F.drv.weight]=+w;const o=g('Investigation Order');if(o!=='')p[F.drv.order]=+o;const rel=g('Relationship');if(rel!=='')p[F.drv.desc]=rel;
+      const bid=g('driver id');
+      try{
+        if(bid&&/[0-9a-f-]{36}/i.test(bid)){await U(T.driver,bid,p);updated++;}
+        else{Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,target),B(T.driver,F.drv.driver,T.kpi,driver));await C(T.driver,p);created++;}
+      }catch(e){failed++;errors.push('Driver row '+rowNo+': '+((e&&e.message)||'error'));}
+      await tick();
+    }
+  }finally{
+    BUSY=false;
+    finishImportProgress({updated,created,skipped,failed,done,total,cancelled:IMPORT_CANCEL,errors});
+    toast(IMPORT_CANCEL?'Import cancelled':'Import complete',`${created} created · ${updated} updated`+(failed?` · ${failed} failed`:''),failed>0);
+    await loadRefs();
+  }
+}
+function closeOverlay(){const o=$('.overlay');if(o)o.remove();}
+function confirmModal(title,body,ok,onOk){const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal"><h2>${esc(title)}</h2><p>${body}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>${esc(ok)}</button></div></div>`;
+  o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();if(e.target.hasAttribute('data-ok')){o.remove();onOk();}});document.body.appendChild(o);}
+function drawer(title,sub,bodyHtml,wide){closeOverlay();const o=document.createElement('div');o.className='overlay';
+  o.innerHTML=`<div class="drawer ${wide?'wide':''}"><button class="drawer-close" data-x>✕</button><div class="drawer-head"><div class="eyebrow">BTM</div><h2>${esc(title)}</h2><p>${esc(sub||'')}</p></div><div id="drawer-body">${bodyHtml}</div></div>`;
+  o.addEventListener('click',e=>{if(e.target===o||e.target.closest('[data-x]'))closeOverlay();});document.body.appendChild(o);return o;}
+function selOpts(map,val){return optList(map).map(o=>`<option value="${o.v}" ${+val===o.v?'selected':''}>${esc(o.l)}</option>`).join('');}
+function refOpts(entity,val){return (CACHE[cacheKey(entity)]||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${val===id?'selected':''}>${esc(nameOf(entity,r))}</option>`;}).join('');}
+/* Driver KPI options limited to the same department (and excluding the KPI being edited) */
+function kpiDriverOpts(deptId,selected,excludeId){
+  return (CACHE.kpi||[]).filter(k=>{const id=recId(k);if(excludeId&&id===excludeId)return false;return !deptId||lid(k,F.kpi.dept)===deptId;})
+    .map(k=>{const id=recId(k);return `<option value="${id}" ${selected===id?'selected':''}>${esc(nameOf(T.kpi,k))}</option>`;}).join('');
+}
+function statusBadge(label){const teal=['Active','HRBP Approved','Approved','Applied','Measurement Active'];const amber=['Under Redesign','Pending BI Review','Pending Dept Head Approval','Dept Head Approved','Draft','Submitted'];const red=['Retired','Archived','Rejected'];
+  let c='grey';if(teal.includes(label))c='teal';else if(amber.includes(label))c='amber';else if(red.includes(label))c='red';return `<span class="badge ${c}"><i></i>${esc(label||'—')}</span>`;}
+function pageHead(eyebrow,title,desc,actions){return `<div class="page-head"><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="head-actions">${actions||''}</div></div>`;}
+const loading=()=>{$('#view').innerHTML='<div class="loading">Loading…</div>';};
+function notConnected(){return `<div class="empty" style="padding:80px 20px">${UIICON.warn}<strong>Not connected to Dataverse</strong><span>This app reads live Andalusia Pulse data and contains no sample data.<br>Open it in the Power Apps player (npx power-apps run) to use it.</span></div>`;}
+
+/* ============================================================================
+   SHELL
+   ============================================================================ */
+const ICO={
+  processes:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M6.5 10v3a3 3 0 0 0 3 3H14"/></svg>',
+  kpis:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>',
+  org:'<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v3M6 16v-1.5h12V16"/></svg>',
+  jd:'<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
+  cr:'<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  entities:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="6" rx="1"/><rect x="13" y="4" width="8" height="6" rx="1"/><rect x="8" y="14" width="8" height="6" rx="1"/><path d="M7 10v2h10v-2M12 12v2"/></svg>',
+  workflows:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="4" rx="1"/><rect x="15" y="5" width="6" height="4" rx="1"/><rect x="9" y="15" width="6" height="4" rx="1"/><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2"/></svg>',
+  setupKpis:'<svg viewBox="0 0 24 24"><path d="M4 19V5M10 19V9M16 19v-7M22 19V3"/></svg>',
+  setupBind:'<svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h6a4 4 0 0 1 4 4v6"/></svg>',
+  setupLinks:'<svg viewBox="0 0 24 24"><path d="M9 12a3 3 0 0 1 3-3h3M15 12a3 3 0 0 1-3 3H9"/><circle cx="12" cy="12" r="9"/></svg>'
+};
+const UIICON={
+  app:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 5.5h16M4 12h16M4 18.5h16"/><path d="M8 3v18M16 3v18"/></svg>',
+  user:'<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  filters:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="12" cy="18" r="2"/></svg>',
+  region:'<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  bu:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 21V7l8-4 8 4v14"/><path d="M9 21v-7h6v7M8 10h.01M12 10h.01M16 10h.01"/></svg>',
+  dept:'<svg class="ui-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 4v16M15 4v16M4 10h16M4 16h16"/></svg>',
+  func:'<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 7.5 11 16M16 7.5 13 16"/></svg>',
+  success:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+  warn:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 4.4 2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0Z"/></svg>'
+};
+const NAV=[
+  {group:'1 · Setup',items:[{id:'setupKpis',label:'KPI Catalogue',route:'#/setup/kpis'},{id:'setupBind',label:'Driver Bindings',route:'#/setup/bindings'},{id:'setupLinks',label:'Org Linkage',route:'#/setup/orglinkage'}]},
+  {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]},
+  {group:'Organization',items:[{id:'org',label:'Org Chart',route:'#/org'},{id:'jd',label:'JD Library',route:'#/jd'},{id:'cr',label:'Change Requests',route:'#/cr'},{id:'entities',label:'Entities',route:'#/entities'}]}
+];
+function shell(active){
+  const nav=NAV.map(g=>`<div class="nav-group ${g.group==='Organization'?'org':''}">${esc(g.group)}</div>`+g.items.map(it=>`<button class="${it.id===active?'active':''}" onclick="go('${it.route}')">${ICO[it.id]||''}${esc(it.label)}</button>`).join('')).join('');
+  const regionSel=`<select id="ctxRegion" onchange="setSuRegion(this.value)"><option value="">All regions</option>${(CACHE.region||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${APP._suRegion===id?'selected':''}>${esc(nameOf(T.region,r))}</option>`;}).join('')}</select>`;
+  // The server-fetched, Region-scoped list (see ensureBuForRegion/setSuRegion) when one is loaded
+  // for the current Region; otherwise every Business Unit, unfiltered (no Region picked, or Region
+  // is "Group" — which spans all of them by definition).
+  const buOptsList=(_buByRegion.key===(APP._suRegion||'')&&_buByRegion.rows)?_buByRegion.rows:(CACHE.bu||[]);
+  const buSel=`<select id="ctxBu" onchange="setSuBu(this.value)"><option value="">All business units</option>${buOptsList.map(u=>{const id=recId(u);return `<option value="${id}" ${APP._suBu===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('')}</select>`;
+  const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)"><option value="">All departments</option>${refOpts(T.dept,APP.ctx.dept)}</select>`;
+  const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
+  const funcSel=`<select id="ctxFunc" onchange="setCtx('func',this.value)"><option value="">All functions</option>${funcs.map(f=>{const id=recId(f);return `<option value="${id}" ${APP.ctx.func===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('')}</select>`;
+  const chip=(cls,label,icon,select)=>`<div class="ctx-chip ${cls||''}"><div class="ctx-label">${icon}<span>${esc(label)}</span></div>${select}</div>`;
+  return `<div class="app-shell">
+    <div class="sidebar"><div class="rail-home">FOUNDATION LAYER</div><nav>${nav}</nav><div class="rail-foot">v2.2 · BA scope</div></div>
+    <div class="workspace">
+      <div class="topbar"><div class="brand-mark">${UIICON.app}</div><div class="brand">Andalusia <span>Pulse</span></div>
+        <div class="module-title">Business Transformation Manager</div>
+        <div class="ctx-bar">${chip('', 'Region', UIICON.region, regionSel)}${chip('', 'Business Unit', UIICON.bu, buSel)}${chip('', 'Department', UIICON.dept, deptSel)}${chip('func', 'Function', UIICON.func, funcSel)}</div>
+        <div class="user-pill">${UIICON.user}<span>${esc(APP.user||'—')}</span></div></div>
+      <div class="page-content" id="view"></div>
+    </div></div>`;
+}
+function setCtx(k,v){APP.ctx[k]=v;if(k==='dept')APP.ctx.func='';_activeNav='';render();}
+function ctxFilter(){const c=[];if(APP.ctx.dept)c.push(`_${F.proc.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.proc.func}_value eq ${APP.ctx.func}`);return c.join(' and ');}
+
+/* ============================================================================
+   PROCESSES
+   ============================================================================ */
+async function viewProcesses(){
+  const key=(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
+  if(_procCache.key!==key){
+    loading();
+    const filter=ctxFilter();
+    const [proc,pcrs]=await Promise.all([
+      L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.parent}_value,_${F.proc.dept}_value,_${F.proc.func}_value,${F.proc.sector},${F.proc.status},${F.proc.seq},${F.proc.cova},${F.proc.covw},${F.proc.covre},${F.proc.covpo},${F.proc.covk}`,filter:filter||undefined,orderby:PRIMARY[T.process]}),
+      L(T.pcr,{filter:`${F.pcr.status} eq 1`})
+    ]);
+    _procCache.proc=proc;_procCache.pcrs=pcrs;_procCache.key=key;
+  }
+  const allProc=_procCache.proc||[];
+  const pendingIds=new Set((_procCache.pcrs||[]).map(c=>lid(c,F.pcr.process)));
+  const ptab=APP._proctab||'all';
+  const tabs=`<div class="tabs" style="margin-top:0"><button class="${ptab==='all'?'active':''}" onclick="APP._proctab='all';viewProcesses()">All Processes</button>
+    <button class="${ptab==='pending'?'active':''}" onclick="APP._proctab='pending';viewProcesses()">Pending Change Requests${pendingIds.size?` (${pendingIds.size})`:''}</button></div>`;
+  const search=`<div class="filterbar"><input id="procSearch" class="search" placeholder="Search process by name or code…" value="${esc(APP._psearch||'')}" oninput="procSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">Steps follow Sequence order · use ▸ to expand sub-processes · Department &amp; Function filter from the context bar</span></div>`;
+  $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button>`)+search+tabs+`<div id="proc-body">${procTableHtml(allProc,pendingIds,ptab,(APP._psearch||'').trim().toLowerCase())}</div>`;
+}
+function procTableHtml(allProc,pendingIds,ptab,q){
+  let list=ptab==='pending'?allProc.filter(p=>pendingIds.has(recId(p))):allProc;
+  if(q)list=list.filter(p=>nameOf(T.process,p).toLowerCase().includes(q)||String(p[F.proc.code]||'').toLowerCase().includes(q));
+  const isSub=p=>p[F.proc.cls]===620930001||fv(p,F.proc.cls)==='Sub Process';
+  const seqOf=p=>{const s=p[F.proc.seq];return (s===undefined||s===null||s==='')?9999:+s;};
+  const bySeq=(a,b)=>seqOf(a)-seqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b));
+  const mains=list.filter(p=>!isSub(p)).sort(bySeq);
+  const subsOf=id=>list.filter(p=>isSub(p)&&lid(p,F.proc.parent)===id).sort(bySeq);
+  const cov=p=>[F.proc.cova,F.proc.covw,F.proc.covre,F.proc.covpo,F.proc.covk].map(k=>`<div class="${p[k]?'covered':'missing'}">${p[k]?'✓':'!'}</div>`).join('');
+  const pcrBadge=p=>pendingIds.has(recId(p))?' <span class="badge amber" style="margin-left:6px"><i></i>Change pending</span>':'';
+  const stepCircle=(label,sub)=>`<span style="display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:${sub?'var(--bg-tertiary)':'var(--primary)'};color:${sub?'var(--primary-dark)':'#fff'};font:700 11px var(--font-mono);margin-right:9px;vertical-align:middle">${label}</span>`;
+  const row=(p,stepLabel,sub)=>{const id=recId(p);const subs=subsOf(id);const open=APP._open&&APP._open[id];
+    const ctrl=sub?'<span class="expander" style="visibility:hidden">·</span>'
+      :(subs.length?`<button class="expander" title="${open?'Hide':'Show'} ${subs.length} sub-process(es)" onclick="event.stopPropagation();toggleSub('${id}')">${open?'▾':'▸'}</button>`:'<span class="expander" style="visibility:hidden">·</span>');
+    return `<tr class="${sub?'sub-row':''}" onclick="go('#/processes/${id}')">
+      <td>${ctrl}${stepCircle(stepLabel,sub)}<strong style="display:inline-block;vertical-align:middle">${esc(nameOf(T.process,p))}</strong>${pcrBadge(p)}<small style="margin-left:35px">${esc(p[F.proc.code]||'')} · ${esc(lnm(p,F.proc.dept))} / ${esc(lnm(p,F.proc.func))}</small></td>
+      <td><span class="badge grey">${sub?'Sub':'Main'}</span></td><td>${esc(fv(p,F.proc.sector)||'—')}</td>
+      <td>${statusBadge(fv(p,F.proc.status))}</td><td><div class="coverage-marks">${cov(p)}</div></td></tr>`;};
+  const funcKeyOf=p=>lid(p,F.proc.func)||'__none';
+  const funcNameOf=p=>lnm(p,F.proc.func)||'— No function —';
+  const groups={};mains.forEach(p=>{const fk=funcKeyOf(p);(groups[fk]=groups[fk]||{name:funcNameOf(p),items:[]}).items.push(p);});
+  const funcKeys=Object.keys(groups).sort((a,b)=>groups[a].name.localeCompare(groups[b].name));
+  let rows='';
+  funcKeys.forEach(fk=>{const grp=groups[fk];
+    rows+=`<tr class="func-group"><td colspan="5">${esc(grp.name)}<span class="fg-count">${grp.items.length} main</span></td></tr>`;
+    grp.items.forEach((p,i)=>{const n=i+1;rows+=row(p,String(n),false);if(APP._open&&APP._open[recId(p)])subsOf(recId(p)).forEach((sp,j)=>rows+=row(sp,n+'.'+(j+1),true));});
+  });
+  if(ptab==='pending')list.filter(isSub).forEach((sp,j)=>{if(!mains.some(mm=>recId(mm)===lid(sp,F.proc.parent)))rows+=row(sp,'–',true);});
+  return list.length?`<div class="table-wrap"><table><thead><tr><th>Step / Process</th><th>Class</th><th>Sector</th><th>Status</th><th>Coverage (A·W·RE·Po·K)</th></tr></thead><tbody>${rows}</tbody></table><div class="table-foot">${ptab==='pending'?`${list.length} process(es) with a pending change request`:`${mains.length} main · ${list.length-mains.length} sub-process(es)`}</div></div>`
+    :`<div class="empty">▦<strong>${q?'No match':(ptab==='pending'?'No pending change requests':'No processes found')}</strong><span>${q?'Try a different search.':(ptab==='pending'?'Processes with a Draft change request appear here.':'Adjust the context bar, or create a process.')}</span></div>`;
+}
+function procRender(){const el=document.getElementById('proc-body');if(!el)return;const pendingIds=new Set((_procCache.pcrs||[]).map(c=>lid(c,F.pcr.process)));el.innerHTML=procTableHtml(_procCache.proc||[],pendingIds,APP._proctab||'all',(APP._psearch||'').trim().toLowerCase());}
+function procSearch(v){APP._psearch=v;procRender();}
+function toggleSub(id){APP._open=APP._open||{};APP._open[id]=!APP._open[id];procRender();}
+
+function processDrawer(p){
+  p=p||{};const id=p&&p.__id?p.__id:'';
+  const sub=p[F.proc.cls]===620930001;
+  APP._procEditId=id;
+  const funcId0=lid(p,F.proc.func)||APP.ctx.func||'';
+  const deptId0=lid(p,F.proc.dept)||APP.ctx.dept||'';
+  drawer(id?'Edit Process':'New Process','A Sub inherits name, Sector and Description from its Main.',`
+   <div class="form-grid">
+     <div class="field"><span>Department <b>*</b></span><select id="f_dept" onchange="refreshProcFunc()">${refOpts(T.dept,deptId0)}</select></div>
+     <div class="field"><span>Function <b>*</b> <small style="color:var(--text-muted)">(in the selected department)</small></span><select id="f_func" onchange="refreshProcParent()">${procFuncOpts(deptId0,funcId0)}</select></div>
+     <div class="field"><span>Process Class <b>*</b></span><select id="f_class" onchange="document.getElementById('parentRow').style.display=this.value==='620930001'?'block':'none'">
+       <option value="620930000" ${!sub?'selected':''}>Main</option><option value="620930001" ${sub?'selected':''}>Sub</option></select></div>
+     <div class="field wide"><span>Process Name <b>*</b></span><input id="f_name" value="${esc(p[PRIMARY[T.process]]||'')}"></div>
+     <div class="field wide" id="parentRow" style="${sub?'':'display:none'}"><span>Parent Process <b>*</b> <small style="color:var(--text-muted)">(main process, same function)</small></span>${searchableSelect('f_parent',mainProcOpts(funcId0,id),lid(p,F.proc.parent),'Search main process by name…')}</div>
+     <div class="field"><span>Sequence <b>*</b> <small style="color:var(--text-muted)">(order within function)</small></span><input id="f_seq" type="number" min="1" value="${p[F.proc.seq]!=null?esc(p[F.proc.seq]):''}"></div>
+     <div class="field"><span>Sector <b>*</b></span><select id="f_sector">${selOpts(CH.sector,p[F.proc.sector])}</select></div>
+     <div class="field"><span>Owner Role <b>*</b></span><select id="f_role">${refOpts(T.role,lid(p,F.proc.role))}</select></div>
+     <div class="field"><span>Policy Coverage Type <b>*</b></span><select id="f_pct">${selOpts(CH.policyCoverage,p[F.proc.pct]||1)}</select></div>
+     <div class="field"><span>Status</span><select id="f_status">${selOpts(CH.processStatus,p[F.proc.status]||1)}</select></div>
+     <div class="field wide"><span>Description <b>*</b></span><textarea id="f_desc">${esc(p[F.proc.desc]||'')}</textarea></div>
+   </div>
+   <div class="inline-note">⛛ A process cannot move to Active until Description and Owner Role are populated (BRL-BTM-02). Process Code is auto-generated.</div>
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveProcess,'${id}')">${id?'Save':'Create Process'}</button></div></div>`);
+  refreshProcParent();
+}
+function refreshProcParent(){
+  const fn=document.getElementById('f_func');const funcId=fn?fn.value:'';const id=APP._procEditId||'';
+  SS_OPTS['f_parent']=mainProcOpts(funcId,id);
+  const h=document.getElementById('f_parent');
+  if(h&&h.value&&!SS_OPTS['f_parent'].some(o=>o.id===h.value)){h.value='';const q=document.getElementById('f_parent_q');if(q)q.value='';}
+  ssHide('f_parent');
+}
+/* Functions filtered to the chosen Department (keeps the current value visible) */
+function procFuncOpts(deptId,selected){
+  return (CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId||recId(f)===selected)
+    .map(f=>{const id=recId(f);return `<option value="${id}" ${selected===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('');
+}
+function refreshProcFunc(){
+  const dd=document.getElementById('f_dept');const deptId=dd?dd.value:'';
+  let ff=document.getElementById('f_func');if(!ff)return;
+  const cur=ff.value;
+  const opts=(CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId);
+  const keep=opts.some(f=>recId(f)===cur)?cur:'';                 // reset if the old function isn't in the new department
+  ff.innerHTML=opts.map(f=>{const fid=recId(f);return `<option value="${fid}" ${keep===fid?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('');
+  ff.removeAttribute('data-enh');ff.style.display='';
+  const wrap=ff.closest&&ff.closest('.cmb');
+  if(wrap&&wrap.parentNode){wrap.parentNode.insertBefore(ff,wrap);wrap.remove();}   // unwrap the old combo
+  enhanceSelects(ff.parentNode);                                                    // re-wrap with the new option set
+  refreshProcParent();
+}
+async function saveProcess(id){
+  const v=k=>{const e=document.getElementById(k);return e?e.value:'';};
+  if(!v('f_name').trim()){toast('Name required','',true);return;}
+  const cls=+v('f_class'),funcId=v('f_func'),parentId=v('f_parent'),seqRaw=v('f_seq');
+  if(seqRaw===''||seqRaw==null){toast('Sequence required','Enter the order of this process within its function',true);return;}
+  const seq=+seqRaw;
+  if(cls===620930001&&!parentId){toast('Parent process required','Pick a main process in the same function',true);return;}
+  // sequence must be unique — among mains in the same function, or among sibling subs of the same main
+  const dup=(CACHE.process||[]).some(p=>{if(recId(p)===id)return false;if(procSeqOf(p)!==seq)return false;
+    if(cls===620930001)return procIsSub(p)&&lid(p,F.proc.parent)===parentId;
+    return !procIsSub(p)&&lid(p,F.proc.func)===funcId;});
+  if(dup){toast('Sequence already used',cls===620930001?'Another sub-process under this main already uses this sequence':'Another main process in this function already uses this sequence',true);return;}
+  const data={};data[PRIMARY[T.process]]=v('f_name').trim();
+  data[F.proc.cls]=cls;data[F.proc.sector]=+v('f_sector');data[F.proc.pct]=+v('f_pct');
+  data[F.proc.status]=+v('f_status');data[F.proc.desc]=v('f_desc');data[F.proc.seq]=seq;
+  Object.assign(data,B(T.process,F.proc.dept,T.dept,v('f_dept')),B(T.process,F.proc.func,T.func,funcId),B(T.process,F.proc.role,T.role,v('f_role')));
+  if(cls===620930001&&parentId)Object.assign(data,B(T.process,F.proc.parent,T.process,parentId));
+  try{ if(id){await U(T.process,id,data);toast('Saved','Process updated');}else{await C(T.process,data);toast('Created','Process added as Draft');}
+    closeOverlay();await loadRefs();viewProcesses();}catch(e){toast('Save failed',(e&&e.message),true);}
+}
+
+async function viewProcess(id){
+  loading();
+  const p=await G(T.process,id);if(!p){$('#view').innerHTML='<div class="empty">Not found</div>';return;}
+  const tab=APP._ptab||'overview';
+  const [acts,rels,kpis,crs,wfps,snaps]=await Promise.all([
+    L(T.activity,{filter:`_${F.act.process}_value eq ${id}`,orderby:F.act.seq}),
+    L(T.related,{filter:`_${F.rel.process}_value eq ${id}`}),
+    L(T.kpi,{filter:`_${F.kpi.process}_value eq ${id}`}),
+    L(T.pcr,{filter:`_${F.pcr.process}_value eq ${id}`,orderby:'createdon desc'}),
+    L(T.wfproc,{filter:`_${F.wfp.proc}_value eq ${id}`}),
+    L(T.snapshot,{filter:`_${F.snap.process}_value eq ${id}`,orderby:'createdon desc'})
+  ]);
+  let wfs=[];const wfpByWf={};wfps.forEach(w=>{const k=lid(w,F.wfp.wf);if(k)wfpByWf[k]=recId(w);});
+  if(tab==='Workflow'&&wfps.length){const wids=wfps.map(w=>lid(w,F.wfp.wf)).filter(Boolean);wfs=(await Promise.all(wids.map(wid=>G(T.workflow,wid)))).filter(Boolean);}
+  const tabs=['overview','Stream View','Activities','Workflow','Related Entities','KPIs','Change Requests','Version Log'];
+  const status=fv(p,F.proc.status);
+  const banner=status==='Under Redesign'?`<div class="banner">⏳ Redesign in progress — the Active version remains live for downstream modules.
+    <span style="margin-left:auto;display:flex;gap:8px"><button class="btn sm" onclick="submitRedesign('${id}')">Submit for approval</button><button class="btn primary sm" onclick="approveRedesign('${id}')">Approve & activate</button></span></div>`:'';
+  let panel='';
+  if(tab==='overview'){
+    panel=`<div class="overview-grid"><div class="surface"><h3>Identity</h3><dl class="details">
+      <dt>Process Code</dt><dd class="mono">${esc(p[F.proc.code]||'—')}</dd>
+      <dt>Class</dt><dd>${esc(fv(p,F.proc.cls)||'—')}${lid(p,F.proc.parent)?` · under ${esc(lnm(p,F.proc.parent))}`:''}</dd>
+      <dt>Department</dt><dd>${esc(lnm(p,F.proc.dept))}</dd><dt>Function</dt><dd>${esc(lnm(p,F.proc.func))}</dd>
+      <dt>Sector</dt><dd>${esc(fv(p,F.proc.sector)||'—')}</dd><dt>Owner Role</dt><dd>${esc(lnm(p,F.proc.role)||'—')}</dd>
+      <dt>Policy Coverage</dt><dd>${esc(fv(p,F.proc.pct)||'—')}</dd></dl></div>
+      <div class="surface"><h3>Description</h3><p style="font-size:12px;color:#52656c;line-height:1.6">${esc(p[F.proc.desc]||'—')}</p></div></div>`;
+  } else if(tab==='Stream View'){ panel=renderStream(acts); }
+  else if(tab==='Activities'){
+    panel=`<div class="section-toolbar"><h2>Activities (${acts.length})</h2><button class="btn primary sm" onclick="activityDrawer('${id}')">+ Add Activity</button></div>`+
+      (acts.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Activity</th><th>Type</th><th>Performer Role</th><th>SLA</th><th>Status</th></tr></thead><tbody>`+
+      acts.map(a=>`<tr onclick="activityDrawer('${id}','${recId(a)}')"><td class="mono">${a[F.act.seq]||''}</td><td><strong>${esc(a[F.act.name])}</strong><small>${esc(a[PRIMARY[T.activity]]||'')}</small></td><td>${esc(fv(a,F.act.type))}</td><td>${esc(lnm(a,F.act.role))}</td><td>${esc(a[F.act.sla]||'—')}</td><td>${statusBadge(fv(a,F.act.status))}</td></tr>`).join('')+
+      `</tbody></table></div>`:`<div class="empty">No activities yet.</div>`);
+  } else if(tab==='Related Entities'){
+    panel=`<div class="section-toolbar"><h2>Related Entities (${rels.length})</h2><button class="btn primary sm" onclick="relatedDrawer('${id}')">+ Add Related Entity</button></div>`+
+      (rels.length?`<div class="table-wrap"><table><thead><tr><th>Entity</th><th>Note</th><th>Status</th><th></th></tr></thead><tbody>`+
+      rels.map(r=>{const rid=recId(r);return `<tr><td><strong>${esc(lnm(r,F.rel.entity)||'—')}</strong><small>${esc(r[PRIMARY[T.related]]||'')}</small></td><td>${esc(r[F.rel.desc]||'—')}</td><td>${statusBadge(fv(r,F.rel.status))}</td><td style="text-align:right"><button class="btn danger sm" onclick="delRelatedEntity('${id}','${rid}')">Remove</button></td></tr>`;}).join('')+`</tbody></table></div>`:`<div class="empty">No related entities yet. Click <b>+ Add Related Entity</b> to attach one from the dictionary.</div>`);
+  } else if(tab==='KPIs'){
+    panel=kpis.length?`<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Layer</th><th>Status</th></tr></thead><tbody>`+kpis.map(k=>`<tr onclick="go('#/kpis/${recId(k)}')"><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(fv(k,F.kpi.layer)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status))}</td></tr>`).join('')+`</tbody></table></div>`:`<div class="empty">No KPI measures this process yet.</div>`;
+  } else if(tab==='Change Requests'){
+    panel=`<div class="section-toolbar"><h2>Change Requests (${crs.length})</h2><button class="btn primary sm" onclick="pcrDrawer('${id}')">+ New Change Request</button></div>`+
+      `<div class="inline-note">Raise a change request to record the reason a process needs to change. Created By &amp; Created On are captured automatically by Dataverse. A process with a Draft request appears in the Pending Change Requests tab.</div>`+
+      (crs.length?`<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Request</th><th>Reason for Change</th><th>Created By</th><th>Created On</th><th>Status</th><th></th></tr></thead><tbody>`+
+      crs.map(c=>{const cid=recId(c);return `<tr><td class="mono">${esc(c[PRIMARY[T.pcr]]||'')}</td><td style="max-width:320px"><span style="white-space:normal">${esc(c[F.pcr.need])}</span>${c[F.pcr.comment]?`<small style="display:block;color:var(--danger);margin-top:3px">Decision: ${esc(c[F.pcr.comment])}</small>`:''}</td><td>${esc(lnm(c,'createdby')||'—')}</td><td>${fmtDate(c.createdon)}</td><td>${statusBadge(fv(c,F.pcr.status))}</td>
+        <td>${c[F.pcr.status]===1?`<div style="display:flex;gap:5px"><button class="btn sm" onclick="event.stopPropagation();pcrDecision('${id}','${cid}',true)">Approve</button><button class="btn danger sm" onclick="event.stopPropagation();pcrDecision('${id}','${cid}',false)">Reject</button></div>`:''}</td></tr>`;}).join('')+
+      `</tbody></table></div>`:`<div class="empty" style="margin-top:12px">No change requests for this process.</div>`);
+  } else if(tab==='Workflow'){
+    panel=`<div class="section-toolbar"><h2>Workflow (${wfps.length})</h2><button class="btn primary sm" onclick="addWorkflowDrawer('${id}')">+ Add Workflow</button></div>`+
+      `<div class="inline-note">Workflows this process participates in. A workflow is reusable — the same one can span several processes. Create a new one here or attach an existing one; manage them centrally on the <b>Workflows</b> tab.</div>`+
+      (wfs.length?`<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Workflow</th><th>Owner</th><th>Version</th><th>AI-readable</th><th>Status</th><th></th></tr></thead><tbody>`+
+       wfs.map(w=>{const wid2=recId(w);const wfpid=wfpByWf[wid2]||'';return `<tr><td><strong>${esc(w[F.wf.name]||nameOf(T.workflow,w)||'—')}</strong>${w[F.wf.desc]?`<small>${esc(w[F.wf.desc])}</small>`:''}</td><td>${esc(lnm(w,F.wf.owner)||'—')}</td><td class="mono">${esc(w[F.wf.ver]||'—')}</td><td>${w[F.wf.ai]?'Yes':'No'}</td><td>${statusBadge(fv(w,F.wf.status))}</td><td style="text-align:right"><button class="btn sm" onclick="editWorkflow('${id}','${wid2}')">Edit</button>${wfpid?`<button class="btn danger sm" style="margin-left:5px" onclick="unlinkWorkflow('${id}','${wfpid}')">Unlink</button>`:''}</td></tr>`;}).join('')+
+       `</tbody></table></div>`:`<div class="empty" style="margin-top:12px">No workflow linked yet. Click <b>+ Add Workflow</b> to create one or attach an existing workflow.</div>`);
+  } else if(tab==='Version Log'){
+    panel=`<div class="surface" style="margin-bottom:14px"><h3>How version snapshots work</h3><p style="font-size:12px;color:#52656c;line-height:1.6">Each redesign step writes an immutable JSON snapshot of the process — its activities, KPIs and roles. <b>As-Is</b> is captured when you press <b>↻ Redesign</b>, <b>To-Be</b> when you <b>Submit for approval</b>, and <b>Implemented</b> when you <b>Approve &amp; activate</b>. Snapshots are create-only history; nothing is overwritten. To test: open an <b>Active</b> process → ↻ Redesign → Submit → Approve, then return here.</p></div>`+
+      (snaps.length?`<div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Type</th><th>Captured</th><th></th></tr></thead><tbody>`+
+       snaps.map(sn=>{const sid=recId(sn);return `<tr><td class="mono">${esc(sn[PRIMARY[T.snapshot]]||sid.slice(0,8))}</td><td>${statusBadge(fv(sn,F.snap.type)||'—')}</td><td>${fmtDate(sn.createdon)}</td><td style="text-align:right"><button class="btn sm" onclick="viewSnapshot('${sid}')">View JSON</button></td></tr>`;}).join('')+
+       `</tbody></table></div>`:`<div class="empty">No snapshots yet. Press <b>↻ Redesign</b> on an Active process to capture the first (As-Is) snapshot.</div>`);
+  } else {
+    panel=`<div class="empty">Select a tab.</div>`;
+  }
+  const redesign=status==='Active'?`<button class="btn" onclick="startRedesign('${id}')">↻ Redesign</button>`:'';
+  const pEdit=Object.assign({__id:id},p);
+  $('#view').innerHTML=`<button class="back" onclick="go('#/processes')">← Back to Processes</button>
+    <div class="record-head"><div><div class="eyebrow">${esc(fv(p,F.proc.cls)||'Process')}</div><h1>${esc(nameOf(T.process,p))}</h1>
+      <span class="mono">${esc(p[F.proc.code]||'')}</span> &nbsp; ${statusBadge(status)}</div>
+      <div class="head-actions">${redesign}<button class="btn" onclick='processDrawer(${JSON.stringify(pEdit).replace(/'/g,"&#39;")})'>Edit</button></div></div>
+    ${banner}
+    <div class="tabs">${tabs.map(t=>`<button class="${tab===t?'active':''}" onclick="APP._ptab='${t}';viewProcess('${id}')">${t==='overview'?'Overview':t}</button>`).join('')}</div>
+    <div class="tab-panel">${panel}</div>`;
+}
+function renderStream(acts){
+  if(!acts.length)return `<div class="empty">Add activities to see the value stream.</div>`;
+  let h='<div class="surface"><h3>Stream View — Trigger → Value Created</h3><p style="font-size:11px;color:#60727a;margin:0 0 8px">Read-only. Amber connectors mark a hand-off where the performer role changes.</p><div class="stream-scroll"><div class="stream">';
+  h+=`<div class="stream-end">▶<br>Trigger</div><div class="stream-arrow">→</div>`;
+  acts.forEach((a,i)=>{const auto=a[F.act.type]===2;
+    h+=`<div class="stream-node"><div style="color:var(--accent);font-size:9px;font-weight:700">${auto?'⚡ ':''}${esc(fv(a,F.act.type)||'')}</div><strong>${esc(a[F.act.name])}</strong><small>${esc(lnm(a,F.act.role))}</small>${a[F.act.sla]?`<em>SLA ${esc(a[F.act.sla])}</em>`:''}</div>`;
+    if(i<acts.length-1){const ho=lid(acts[i+1],F.act.role)!==lid(a,F.act.role);h+=`<div class="stream-arrow ${ho?'handoff':''}">→${ho?'<small>hand-off</small>':''}</div>`;}});
+  h+=`<div class="stream-arrow">→</div><div class="stream-end value">★<br>Value Created</div></div></div></div>`;return h;
+}
+async function buildSnapshotJson(pid){
+  const [acts,kpis]=await Promise.all([L(T.activity,{filter:`_${F.act.process}_value eq ${pid}`,orderby:F.act.seq}),L(T.kpi,{filter:`_${F.kpi.process}_value eq ${pid}`})]);
+  const a=acts.map(x=>({name:x[F.act.name],seq:x[F.act.seq],type:fv(x,F.act.type),role:lnm(x,F.act.role),sla:x[F.act.sla]}));
+  const k=kpis.map(x=>({name:nameOf(T.kpi,x),layer:fv(x,F.kpi.layer),unit:fv(x,F.kpi.unit)}));
+  const roles=[...new Set(acts.map(x=>lnm(x,F.act.role)).filter(Boolean))];
+  return {acts:JSON.stringify(a),kpis:JSON.stringify(k),roles:JSON.stringify(roles)};
+}
+async function writeSnapshot(pid,typeVal){
+  const j=await buildSnapshotJson(pid);const data={};data[F.snap.type]=typeVal;data[F.snap.acts]=j.acts;data[F.snap.kpis]=j.kpis;data[F.snap.roles]=j.roles;
+  Object.assign(data,B(T.snapshot,F.snap.process,T.process,pid));await C(T.snapshot,data);
+}
+function startRedesign(id){confirmModal('Start redesign?','Opens a Redesign Draft and captures an <strong>As-Is snapshot</strong> automatically (written by the app, not a flow). The Active version keeps serving downstream modules.','Start redesign',async()=>{
+  try{const d={};d[F.proc.status]=3;await U(T.process,id,d);await writeSnapshot(id,1);toast('Redesign started','As-Is snapshot captured');viewProcess(id);}catch(e){toast('Failed',(e&&e.message),true);}});}
+function submitRedesign(id){confirmModal('Submit redesign for approval?','Captures a <strong>To-Be snapshot</strong> of the proposed state.','Submit',async()=>{try{await writeSnapshot(id,2);toast('Submitted','To-Be snapshot captured');viewProcess(id);}catch(e){toast('Failed',(e&&e.message),true);}});}
+function approveRedesign(id){confirmModal('Approve & activate?','Captures an <strong>Implemented snapshot</strong> and returns the process to Active.','Approve',async()=>{try{await writeSnapshot(id,3);const d={};d[F.proc.status]=2;await U(T.process,id,d);toast('Activated','Implemented snapshot captured; process is Active');viewProcess(id);}catch(e){toast('Failed',(e&&e.message),true);}});}
+
+function activityDrawer(pid,aid){
+  let a={};
+  const open=cur=>drawer(aid?'Edit Activity':'Add Activity','Linked System is required when Type = Automated.',`
+   <div class="form-grid">
+     <div class="field wide"><span>Activity Name <b>*</b></span><input id="a_name" value="${esc(cur[F.act.name]||'')}"></div>
+     <div class="field"><span>Sequence Order <b>*</b></span><input id="a_seq" type="number" min="1" value="${cur[F.act.seq]||''}"></div>
+     <div class="field"><span>Activity Type <b>*</b></span><select id="a_type" onchange="document.getElementById('a_lsrow').style.display=this.value==='2'?'flex':'none'">${selOpts(CH.activityType,cur[F.act.type]||1)}</select></div>
+     <div class="field"><span>Performer Role <b>*</b></span><select id="a_role">${refOpts(T.role,lid(cur,F.act.role))}</select></div>
+     <div class="field" id="a_lsrow" style="${cur[F.act.type]===2?'':'display:none'}"><span>Linked System</span><select id="a_ls">${selOpts(CH.linkedSystem,cur[F.act.ls]||1)}</select></div>
+     <div class="field"><span>SLA</span><input id="a_sla" value="${esc(cur[F.act.sla]||'')}"></div>
+     <div class="field"><span>Status</span><select id="a_status">${selOpts(CH.simpleStatus,cur[F.act.status]||1)}</select></div>
+     <div class="field wide"><span>Description <b>*</b></span><textarea id="a_desc">${esc(cur[F.act.desc]||'')}</textarea></div>
+   </div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveActivity,'${pid}','${aid||''}')">${aid?'Save':'Add Activity'}</button></div></div>`);
+  if(aid)G(T.activity,aid).then(r=>open(r||{})); else open({});
+}
+async function saveActivity(pid,aid){
+  const v=k=>document.getElementById(k).value;
+  if(!v('a_name').trim()){toast('Name required','',true);return;}
+  if(v('a_type')==='2'&&!v('a_ls')){toast('Linked System required','Automated activities need a Linked System',true);return;}
+  const data={};data[F.act.name]=v('a_name');data[F.act.seq]=+v('a_seq')||1;data[F.act.type]=+v('a_type');
+  data[F.act.sla]=v('a_sla');data[F.act.status]=+v('a_status');data[F.act.desc]=v('a_desc');
+  if(v('a_type')==='2')data[F.act.ls]=+v('a_ls');
+  Object.assign(data,B(T.activity,F.act.role,T.role,v('a_role')));
+  if(!aid)Object.assign(data,B(T.activity,F.act.process,T.process,pid));
+  try{if(aid)await U(T.activity,aid,data);else await C(T.activity,data);toast(aid?'Saved':'Added','Activity '+(aid?'updated':'created'));closeOverlay();viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}
+}
+function relatedDrawer(pid){
+  const opts=(CACHE.entity||[]);
+  const body=opts.length
+   ? `<div class="form-grid"><div class="field wide"><span>Entity <b>*</b></span><select id="re_entity"><option value="">— select an entity —</option>${opts.map(e=>`<option value="${recId(e)}">${esc(nameOf(T.entity,e))}${fv(e,F.ent.cat)?(' · '+esc(fv(e,F.ent.cat))):''}</option>`).join('')}</select></div>
+       <div class="field"><span>Status</span><select id="re_status">${selOpts(CH.retireStatus,1)}</select></div>
+       <div class="field wide"><span>Note <small style="color:var(--text-muted)">(optional)</small></span><textarea id="re_desc" placeholder="How this process touches the entity"></textarea></div></div>
+       <div class="inline-note">Pick from the reusable entity dictionary. Need a new one? Create it on the <b>Entities</b> tab — entities are shared across processes.</div>`
+   : `<div class="empty" style="padding:24px">▦<strong>No entities defined yet</strong><span>Create reusable entities on the <b>Entities</b> tab first, then attach them here by selection.</span></div>`;
+  drawer('Add Related Entity','Attach a reusable business entity to this process by selection.',
+    body+`<div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button>${opts.length?`<button class="btn primary" onclick="once(this,saveRelated,'${pid}')">Add</button>`:`<button class="btn primary" onclick="closeOverlay();go('#/entities')">Go to Entities</button>`}</div></div>`);}
+async function saveRelated(pid){const ent=document.getElementById('re_entity').value;if(!ent){toast('Entity required','Select an entity from the dictionary',true);return;}
+  const dup=await L(T.related,{filter:`_${F.rel.process}_value eq ${pid} and _${F.rel.entity}_value eq ${ent}`,select:`_${F.rel.entity}_value`});
+  if(dup.length){toast('Already linked','This entity is already related to this process',true);return;}
+  const data={};data[F.rel.status]=+document.getElementById('re_status').value;const note=document.getElementById('re_desc').value.trim();if(note)data[F.rel.desc]=note;
+  Object.assign(data,B(T.related,F.rel.process,T.process,pid),B(T.related,F.rel.entity,T.entity,ent));
+  try{await C(T.related,data);_entCache.rows=null;toast('Added','Entity attached to this process');closeOverlay();viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}}
+function delRelatedEntity(pid,rid){confirmModal('Remove related entity?','This unlinks the entity from this process. The entity itself stays in the dictionary.','Remove',async()=>{try{await D(T.related,rid);_entCache.rows=null;toast('Removed','Entity unlinked from process');viewProcess(pid);}catch(e){toast('Failed',(e&&e.message),true);}});}
+
+/* ===== Entities master (reusable dictionary) ===== */
+async function viewEntities(){
+  loading();
+  if(!_entCache.rows){
+    const [ents,rels]=await Promise.all([L(T.entity,{orderby:F.ent.name}),L(T.related,{select:`_${F.rel.entity}_value`})]);
+    const use={};rels.forEach(r=>{const e=lid(r,F.rel.entity);if(e)use[e]=(use[e]||0)+1;});
+    _entCache.rows=ents;_entCache.use=use;CACHE.entity=ents;
+  }
+  const search=`<div class="filterbar"><input id="entSearch" class="search" placeholder="Search entity…" value="${esc(APP._esearch||'')}" oninput="entSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">Reusable entity dictionary — processes attach these on their Related Entities tab by selection</span></div>`;
+  $('#view').innerHTML=pageHead('Foundation · Master Data','Entities','The reusable business-entity dictionary (Patient, Visit, Claim, Account…). Create once here, then attach to any number of processes.',`<button class="btn primary" onclick="entityDrawer()">+ New Entity</button>`)+search+`<div id="ent-body">${entTableHtml((APP._esearch||'').trim().toLowerCase())}</div>`;
+}
+function entTableHtml(q){
+  const ents=_entCache.rows||[],use=_entCache.use||{};
+  const list=q?ents.filter(e=>nameOf(T.entity,e).toLowerCase().includes(q)||String(fv(e,F.ent.cat)||'').toLowerCase().includes(q)):ents;
+  return list.length?`<div class="table-wrap"><table><thead><tr><th>Entity</th><th>Category</th><th>Description</th><th>Used by</th><th></th></tr></thead><tbody>`+
+    list.map(e=>{const id=recId(e);const n=use[id]||0;return `<tr><td><strong>${esc(nameOf(T.entity,e))}</strong></td><td>${esc(fv(e,F.ent.cat)||'—')}</td><td style="max-width:340px"><span style="white-space:normal">${esc(e[F.ent.desc]||'—')}</span></td><td>${n?`<span class="badge teal"><i></i>${n} process${n===1?'':'es'}</span>`:'<span class="badge grey"><i></i>unused</span>'}</td><td style="text-align:right"><button class="btn sm" onclick="entityDrawer('${id}')">Edit</button>${n?'':`<button class="btn danger sm" style="margin-left:5px" onclick="delEntity('${id}')">Delete</button>`}</td></tr>`;}).join('')+
+    `</tbody></table></div>`:`<div class="empty">▦<strong>${q?'No match':'No entities yet'}</strong><span>${q?'Try a different search.':'Create the reusable business entities your processes reference.'}</span></div>`;
+}
+function entSearch(v){APP._esearch=v;const el=document.getElementById('ent-body');if(el)el.innerHTML=entTableHtml((v||'').trim().toLowerCase());}
+function entityDrawer(eid){
+  const e=eid?((_entCache.rows||[]).find(x=>recId(x)===eid)||{}):{};
+  drawer(eid?'Edit Entity':'New Entity','A reusable business entity that any process can reference.',
+   `<div class="form-grid">
+     <div class="field wide"><span>Entity Name <b>*</b></span><input id="e_name" value="${esc(e[F.ent.name]||'')}" placeholder="Patient / Visit / Claim / Account…"></div>
+     <div class="field"><span>Category</span><select id="e_cat">${selOpts(CH.entityCategory,e[F.ent.cat]||1)}</select></div>
+     <div class="field wide"><span>Description</span><textarea id="e_desc">${esc(e[F.ent.desc]||'')}</textarea></div></div>
+     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveEntity,'${eid||''}')">${eid?'Save':'Create'}</button></div></div>`);
+}
+async function saveEntity(eid){
+  const name=document.getElementById('e_name').value.trim();if(!name){toast('Entity name required','',true);return;}
+  const data={};data[F.ent.name]=name;data[F.ent.cat]=+document.getElementById('e_cat').value;data[F.ent.desc]=document.getElementById('e_desc').value.trim();
+  try{ if(eid)await U(T.entity,eid,data); else await C(T.entity,data);
+    _entCache.rows=null;toast(eid?'Saved':'Created','Entity '+(eid?'updated':'added to the dictionary'));closeOverlay();await loadRefs();viewEntities();
+  }catch(e){toast('Save failed',(e&&e.message),true);}
+}
+function delEntity(eid){confirmModal('Delete entity?','This removes the entity from the dictionary. Only unused entities can be deleted.','Delete',async()=>{try{await D(T.entity,eid);_entCache.rows=null;toast('Deleted','Entity removed');await loadRefs();viewEntities();}catch(e){toast('Delete failed',(e&&e.message),true);}});}
+
+/* ===== Workflows (reusable; attached to processes via btm_workflowprocess) ===== */
+function addWorkflowDrawer(pid){
+  const opts=(CACHE.workflow||[]);
+  drawer('Add Workflow','Create a new workflow or attach an existing one to this process.',
+   `<div class="form-grid">
+     <div class="field wide"><span>Workflow</span><select id="wl_existing" onchange="document.getElementById('wl_new').style.display=this.value?'none':'grid'"><option value="">— Create a new workflow —</option>${opts.map(w=>`<option value="${recId(w)}">${esc(w[F.wf.name]||nameOf(T.workflow,w))}</option>`).join('')}</select></div></div>
+     <div id="wl_new" class="form-grid" style="display:grid;margin-top:4px">
+       <div class="field wide"><span>Workflow Name <b>*</b></span><input id="wl_name" placeholder="e.g. Patient Admission to Discharge"></div>
+       <div class="field"><span>Version</span><input id="wl_ver" placeholder="1.0"></div>
+       <div class="field"><span>Status</span><select id="wl_status">${selOpts(CH.wfStatus,2)}</select></div>
+       <div class="field"><label class="chk" style="margin-top:22px"><input type="checkbox" id="wl_ai"> AI-readable</label></div>
+       <div class="field wide"><span>Description</span><textarea id="wl_desc"></textarea></div>
+       <div class="field wide"><span>BPMN File <small style="color:var(--text-muted)">(optional)</small></span><input type="file" id="wl_file" accept=".bpmn,.xml,.pdf,.png,.svg"></div>
+     </div>
+     <div class="inline-note">Pick an existing workflow to reuse it across processes, or leave it on “Create a new workflow” and fill the fields. (BPMN files aren’t stored yet — tell me File-column vs. note and I’ll add upload/preview.)</div>
+     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflowLink,'${pid}')">Add</button></div></div>`);
+}
+async function saveWorkflowLink(pid){
+  const existing=document.getElementById('wl_existing').value;
+  let wfId=existing;
+  try{
+    if(!existing){
+      const name=document.getElementById('wl_name').value.trim();if(!name){toast('Workflow name required','',true);return;}
+      const wd={};wd[F.wf.name]=name;const ver=document.getElementById('wl_ver').value.trim();if(ver)wd[F.wf.ver]=ver;
+      wd[F.wf.status]=+document.getElementById('wl_status').value;wd[F.wf.ai]=document.getElementById('wl_ai').checked;
+      const desc=document.getElementById('wl_desc').value.trim();if(desc)wd[F.wf.desc]=desc;
+      wfId=await C(T.workflow,wd);
+      const fi=document.getElementById('wl_file');const file=fi&&fi.files&&fi.files[0];
+      if(file)await uploadWorkflowFile(wfId,file);
+    }
+    const dup=await L(T.wfproc,{filter:`_${F.wfp.proc}_value eq ${pid} and _${F.wfp.wf}_value eq ${wfId}`,select:`_${F.wfp.wf}_value`});
+    if(dup.length){toast('Already linked','That workflow is already attached to this process',true);return;}
+    const link={};Object.assign(link,B(T.wfproc,F.wfp.proc,T.process,pid),B(T.wfproc,F.wfp.wf,T.workflow,wfId));
+    await C(T.wfproc,link);
+    _wfCache.rows=null;toast('Added','Workflow attached to this process');closeOverlay();viewProcess(pid);
+  }catch(e){toast('Save failed',(e&&e.message),true);}
+}
+function unlinkWorkflow(pid,wfpid){confirmModal('Unlink workflow?','This removes the link to this process. The workflow itself stays available for other processes.','Unlink',async()=>{try{await D(T.wfproc,wfpid);_wfCache.rows=null;toast('Unlinked','Workflow removed from this process');viewProcess(pid);}catch(e){toast('Failed',(e&&e.message),true);}});}
+
+async function editWorkflow(pid,wid){
+  const w=await G(T.workflow,wid);if(!w){toast('Not found','',true);return;}
+  drawer('Edit Workflow','Update the workflow and its BPMN attachment. Changes apply to every process that uses it.',
+   `<div class="form-grid">
+     <div class="field wide"><span>Workflow Name <b>*</b></span><input id="w_name" value="${esc(w[F.wf.name]||'')}"></div>
+     <div class="field"><span>Version</span><input id="w_ver" value="${esc(w[F.wf.ver]||'')}"></div>
+     <div class="field"><span>Status</span><select id="w_status">${selOpts(CH.wfStatus,w[F.wf.status]||2)}</select></div>
+     <div class="field"><label class="chk" style="margin-top:22px"><input type="checkbox" id="w_ai" ${w[F.wf.ai]?'checked':''}> AI-readable</label></div>
+     <div class="field wide"><span>Description</span><textarea id="w_desc">${esc(w[F.wf.desc]||'')}</textarea></div>
+     <div class="field wide"><span>BPMN File</span><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="w_file" accept=".bpmn,.xml,.pdf,.png,.svg"><button type="button" class="btn sm" onclick="downloadWorkflowFile('${wid}')">⤓ Download current</button></div></div>
+   </div>
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflow,'${pid}','${wid}')">Save</button></div></div>`);
+}
+async function saveWorkflow(pid,wid){
+  const name=document.getElementById('w_name').value.trim();if(!name){toast('Workflow name required','',true);return;}
+  const d={};d[F.wf.name]=name;d[F.wf.ver]=document.getElementById('w_ver').value.trim();
+  d[F.wf.status]=+document.getElementById('w_status').value;d[F.wf.ai]=document.getElementById('w_ai').checked;d[F.wf.desc]=document.getElementById('w_desc').value.trim();
+  try{
+    await U(T.workflow,wid,d);
+    const fi=document.getElementById('w_file');const file=fi&&fi.files&&fi.files[0];
+    if(file)await uploadWorkflowFile(wid,file);
+    _wfCache.rows=null;toast('Saved','Workflow updated'+(file?' · BPMN uploaded':''));closeOverlay();viewProcess(pid);
+  }catch(e){toast('Save failed',(e&&e.message),true);}
+}
+async function uploadWorkflowFile(wid,file){
+  if(!clientUrl())throw new Error('No client URL — open inside Dynamics.');
+  try{ await host.upload(T.workflow,wid,F.wf.bpmn,file); }
+  catch(e){ throw new Error((e&&e.message)||'Upload failed. Ensure the btm_bpmnfile column was provisioned.'); }
+}
+async function downloadWorkflowFile(wid){
+  if(!clientUrl()){toast('Unavailable','Open inside Dynamics to download',true);return;}
+  try{
+    const file=await host.download(T.workflow,wid,F.wf.bpmn);
+    const blob=new Blob([file.bytes]);const nm=(file.fileName||'workflow-bpmn').replace(/["\']/g,'');
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=decodeURIComponent(nm);document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href);},1500);
+  }catch(e){
+    if(e&&e.status===404){toast('No file','No BPMN is attached to this workflow yet');return;}
+    toast('Download failed',(e&&e.message)||'',true);
+  }
+}
+
+function pcrDrawer(pid){drawer('New Change Request','Records the reason a process needs to change. Created By / On are captured automatically.',`
+   <div class="form-grid"><div class="field wide"><span>Reason for Change <b>*</b></span><textarea id="pcr_need" placeholder="Why does this process need to change?"></textarea></div>
+   <div class="field"><span>Status</span><select id="pcr_status">${selOpts(CH.pcrStatus,1)}</select></div>
+   <div class="field"><span>Created By</span><input value="${esc(APP.user)}" disabled></div></div>
+   <div class="inline-note">Saving as Draft flags this process under "Pending Change Requests" until it is Approved or Rejected.</div>
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,savePcr,'${pid}')">Create Change Request</button></div></div>`);}
+async function savePcr(pid){const need=document.getElementById('pcr_need').value.trim();if(!need){toast('Reason required','A change request must state the reason',true);return;}
+  const data={};data[F.pcr.need]=need;data[F.pcr.status]=+document.getElementById('pcr_status').value;Object.assign(data,B(T.pcr,F.pcr.process,T.process,pid));
+  try{await C(T.pcr,data);toast('Created','Change request raised');closeOverlay();APP._ptab='Change Requests';viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}}
+function pcrDecision(pid,cid,approve){if(approve){confirmModal('Approve change request?','The reason is accepted; the process can proceed to redesign.','Approve',async()=>{const d={};d[F.pcr.status]=2;await U(T.pcr,cid,d);toast('Approved','Change request approved');viewProcess(pid);});}
+  else{drawer('Reject change request','State why this change is not approved.',`<div class="field wide"><span>Reason <b>*</b></span><textarea id="pcr_rej"></textarea></div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn danger" onclick="once(this,doPcrReject,'${pid}','${cid}')">Reject</button></div></div>`);}}
+async function doPcrReject(pid,cid){const c=document.getElementById('pcr_rej').value.trim();if(!c){toast('Reason required','',true);return;}const d={};d[F.pcr.status]=3;d[F.pcr.comment]=c;await U(T.pcr,cid,d);toast('Rejected','Change request rejected');closeOverlay();viewProcess(pid);}
+
+/* ============================================================================
+   KPI SETUP
+   ============================================================================ */
+async function viewKpis(){
+  if(APP._kview==='hierarchy')return viewKpiHierarchy();
+  const review=APP._kview==='review';
+  if(!review && !APP.ctx.dept){
+    const toggle=`<div class="view-toggle"><button class="active" onclick="APP._kview='list';render()">List</button><button onclick="APP._kview='hierarchy';render()">Hierarchy</button><button onclick="APP._kview='review';render()">BI Review</button></div>`;
+    const body=`<div class="kpi-toolbar">${toggle}<span style="font-size:11.5px;color:var(--text-muted)">Select a Department in the context bar to load its KPIs</span></div><div class="empty">▦<strong>Select a Department</strong><span>Set a Department in the context bar above to load and browse its KPI list.</span></div>`;
+    $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
+    return;
+  }
+  const key=(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
+  if(_kpiCache.key!==key){
+    loading();
+    const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+    const [rows,drv]=await Promise.all([
+      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.pol},${F.kpi.status},_${F.kpi.process}_value,_${F.kpi.func}_value,${F.kpi.src},${F.kpi.dsfact},${F.kpi.ref},${F.kpi.mfreq},${F.kpi.tech},${F.kpi.region},${F.kpi.level}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
+      L(T.driver,{})
+    ]);
+    _kpiCache.rows=rows;_kpiCache.drv=drv;
+    _kpiCache.key=key;
+  }
+  const all=_kpiCache.rows||[];
+  const cnt=v=>all.filter(k=>k[F.kpi.status]===v).length;
+  const need=biReviewSet(all); const nc=need.length; const npct=all.length?Math.round(nc/all.length*100):0;
+  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="APP._kview='list';render()">List</button><button onclick="APP._kview='hierarchy';render()">Hierarchy</button><button class="${review?'active':''}" onclick="APP._kview='review';render()">BI Review${nc?` (${nc})`:''}</button></div>`;
+  const summary=`<div class="kpi-summary"><div><span>Total</span><strong>${all.length}</strong></div><div><span>Active</span><strong>${cnt(3)}</strong></div><div><span>Needs BI Review</span><strong>${nc} <em style="font-style:normal;font-size:12px;color:var(--warning)">(${npct}%)</em></strong></div><div><span>Draft</span><strong>${cnt(1)}</strong></div></div>`;
+  const io=review?'':`<button class="btn sm" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn sm" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
+  const body=summary+`<div class="kpi-toolbar"><input id="kpiSearch" class="search" placeholder="Search KPI by name or code…" value="${esc(APP._ksearch||'')}" oninput="kpiSearch(this.value)">${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
+  $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
+}
+/* BI-review data set: the BI-owned fields every KPI needs before activation */
+const BI_FIELDS=[[F.kpi.src,'Source'],[F.kpi.dsfact,'Data Source'],[F.kpi.ref,'Refresh'],[F.kpi.mfreq,'Meas. Freq'],[F.kpi.tech,'Tech'],[F.kpi.region,'Region'],[F.kpi.level,'KPI Level']];
+const biMissing=k=>BI_FIELDS.filter(([f])=>k[f]==null||k[f]==='').map(([,n])=>n);
+/* "Needs BI review" = already Pending (2), or missing any BI data — excluding Retired (5) */
+const needsBiReview=k=>k[F.kpi.status]!==5 && (k[F.kpi.status]===2 || biMissing(k).length>0);
+const biReviewSet=all=>all.filter(needsBiReview);
+function kpiTableHtml(all,q,review){
+  const base=review?biReviewSet(all):all;
+  const list=q?base.filter(k=>nameOf(T.kpi,k).toLowerCase().includes(q)||String(k[F.kpi.code]||'').toLowerCase().includes(q)):base;
+  if(review){
+    const nc=base.length, npct=all.length?Math.round(nc/all.length*100):0;
+    const toMark=all.filter(k=>biMissing(k).length>0 && (k[F.kpi.status]===1||k[F.kpi.status]===4));
+    const markBtn=toMark.length?`<button class="btn sm primary" style="margin-left:auto" onclick="markAllPendingBi()">Mark ${toMark.length} missing as Pending BI Review</button>`:'';
+    return list.length?`<div class="inline-note" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px"><span><b>${nc}</b> of ${all.length} KPIs (<b>${npct}%</b>) need BI review — missing BI data or already pending. Complete the BI-owned fields and approve, or reject with a comment.</span>${markBtn}</div>
+      <div class="table-wrap"><table><thead><tr><th>KPI</th><th>Function</th><th>Status</th><th>Missing BI fields</th><th></th></tr></thead><tbody>`+
+      list.map(k=>{const id=recId(k);const m=biMissing(k);return `<tr><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(lnm(k,F.kpi.func)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status)||CH.kpiStatus[k[F.kpi.status]]||'—')}</td><td>${m.length?m.map(x=>`<span class="badge amber" style="margin:1px"><i></i>${x}</span>`).join(' '):'<span class="badge teal"><i></i>complete</span>'}</td><td style="text-align:right"><button class="btn primary sm" onclick="event.stopPropagation();biReview('${id}')">Review</button></td></tr>`;}).join('')+
+      `</tbody></table></div>`:`<div class="empty">${q?'▦':'✓'}<strong>${q?'No match':'Nothing needs BI review'}</strong><span>${q?'Try a different search.':'Every in-scope KPI has its BI data and none are pending.'}</span></div>`;
+  }
+  const toolbar=`<div class="kpitree-toolbar"><span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · click a row to open, use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="expandAllKpiTree()">Expand all</button><button class="btn sm" onclick="collapseAllKpiTree()">Collapse all</button></div></div>`;
+  return toolbar+kpiTreeHtml(list,q);
+}
+/* KPI Type sort order for the list-tree, taken from Process.html's KPI Hierarchy tab (Outcome → Output → Sub Outcome → Sub Output → Process → Sub Process → Input) */
+const KPI_TREE_TYPE_ORDER={620930000:0,620930001:1,620930002:2,620930003:3,620930004:4,620930005:5,620930006:6};
+const kpiTreeTypeClass=t=>{const l=(CH.kpiType[t]||'unspecified').toLowerCase().trim().replace(/\s+/g,'-');return 't-'+l;};
+function kpiTreeCmp(a,b){
+  const oa=KPI_TREE_TYPE_ORDER[a[F.kpi.ktype]]??99, ob=KPI_TREE_TYPE_ORDER[b[F.kpi.ktype]]??99;
+  if(oa!==ob)return oa-ob;
+  return nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b),undefined,{sensitivity:'base'});
+}
+/* Parent/Child tree — source of truth is btm_kpidriverbinding: the KPI column (btm_kpi) is the Parent, the Driver KPI column (btm_driverkpi) is the Child. Same cycle-safe traversal pattern as Process.html's KPI Hierarchy tab. A KPI can have more than one driver, so it may legitimately appear under more than one parent branch. */
+function kpiTreeHtml(list,q){
+  if(!list.length)return `<div class="empty">▦<strong>${q?'No match':'No KPIs found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a KPI.'}</span></div>`;
+  const idToItem=new Map(list.map(k=>[recId(k),k]));
+  const bindings=(_kpiCache.drv||[]).filter(b=>{const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);return idToItem.has(pid)&&idToItem.has(cid);});
+  const childrenByParent=new Map();const targeted=new Set(); // targeted = KPIs that are the child (Driver KPI) of at least one in-scope binding (i.e. have a parent)
+  bindings.forEach(b=>{
+    const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);
+    if(!childrenByParent.has(pid))childrenByParent.set(pid,[]);
+    childrenByParent.get(pid).push(idToItem.get(cid));
+    targeted.add(cid);
+  });
+  const collapsed=APP._kCollapsed||(APP._kCollapsed=new Set());
+  const stack=new Set();let guard=0;
+  const renderNode=(k,depth)=>{
+    const id=recId(k);
+    if(++guard>4000)return ''; // safety cap against pathological/dense binding graphs
+    const inCycle=stack.has(id);
+    const kids=inCycle?[]:(childrenByParent.get(id)||[]).filter(Boolean).sort(kpiTreeCmp);
+    const cc=kids.length;
+    const isCollapsed=cc>0&&collapsed.has(id);
+    let html=kpiTreeNodeHtml(k,depth,cc,isCollapsed);
+    if(!inCycle&&!isCollapsed){
+      stack.add(id);
+      kids.forEach(c=>{html+=renderNode(c,depth+1);});
+      stack.delete(id);
+    }
+    return html;
+  };
+  let roots=list.filter(k=>!targeted.has(recId(k))).sort(kpiTreeCmp);
+  if(!roots.length)roots=list.slice().sort(kpiTreeCmp); // no bindings in scope → show flat, still sorted
+  let treeHtml='';roots.forEach(r=>{treeHtml+=renderNode(r,0);});
+  return `<div class="kpitree">${treeHtml}</div>`;
+}
+function kpiTreeNodeHtml(k,depth,childCount,collapsed){
+  const id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]),label=CH.kpiType[k[F.kpi.ktype]]||'Unspecified';
+  const metaParts=[];if(k[F.kpi.code])metaParts.push(k[F.kpi.code]);const fn=lnm(k,F.kpi.func);if(fn)metaParts.push(fn);const pr=lnm(k,F.kpi.process);if(pr)metaParts.push(pr);
+  const meta=metaParts.length?metaParts.join(' · '):'—';
+  const expander=childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();toggleKpiTreeCollapse('${id}')" aria-label="${collapsed?'Expand':'Collapse'}">${collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
+  return `<div class="kpitree-node ${tcls}" style="--kpi-depth:${depth*28}px;--kpi-rail:${depth>0?1:0}" onclick="go('#/kpis/${id}')">
+    ${expander}
+    ${childCount?`<span class="kpitree-child-count" title="Child KPIs">${childCount}</span>`:''}
+    <span class="kpitree-badge ${tcls}">${esc(label)}</span>
+    <div class="kpitree-info"><div class="kpitree-name">${esc(nameOf(T.kpi,k))}</div><div class="kpitree-meta">${esc(meta)}</div></div>
+    ${statusBadge(fv(k,F.kpi.status))}
+  </div>`;
+}
+function toggleKpiTreeCollapse(id){
+  if(!id)return;
+  const set=APP._kCollapsed||(APP._kCollapsed=new Set());
+  if(set.has(id))set.delete(id);else set.add(id);
+  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(APP._ksearch||'').trim().toLowerCase(),APP._kview==='review');
+}
+function collapseAllKpiTree(){
+  const rows=_kpiCache.rows||[];const ids=new Set(rows.map(recId));const parents=new Set();
+  (_kpiCache.drv||[]).forEach(b=>{const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);if(ids.has(pid)&&ids.has(cid))parents.add(pid);});
+  APP._kCollapsed=parents;
+  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(rows,(APP._ksearch||'').trim().toLowerCase(),false);
+}
+function expandAllKpiTree(){
+  APP._kCollapsed=new Set();
+  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(APP._ksearch||'').trim().toLowerCase(),false);
+}
+function kpiSearch(v){APP._ksearch=v;const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(v||'').trim().toLowerCase(),APP._kview==='review');}
+/* Bulk-mark Draft / Under-Redesign KPIs that are missing BI data as Pending BI Review */
+async function markAllPendingBi(){
+  if(BUSY)return;
+  const targets=(_kpiCache.rows||[]).filter(k=>biMissing(k).length>0 && (k[F.kpi.status]===1||k[F.kpi.status]===4));
+  if(!targets.length){toast('Nothing to mark','No Draft/Under-Redesign KPIs are missing BI data');return;}
+  confirmModal('Mark '+targets.length+' KPI(s) as Pending BI Review?','These KPIs are missing BI-needed data (Source, Data Source, Frequencies, Tech Owner, Region, KPI Level). They will move into the BI queue. Active and Retired KPIs are left unchanged.','Mark Pending',async()=>{
+    BUSY=true;IMPORT_CANCEL=false;biMarkModal(targets.length);
+    let updated=0,failed=0,done=0;const errors=[];
+    try{
+      for(let i=0;i<targets.length;i++){
+        if(IMPORT_CANCEL)break;
+        const id=recId(targets[i]);
+        try{const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);updated++;}
+        catch(e){failed++;errors.push(nameOf(T.kpi,targets[i])+': '+((e&&e.message)||'error'));}
+        done++;updateImportProgress(done,targets.length,{created:0,updated,skipped:0,failed});
+        await new Promise(r=>setTimeout(r,0));
+      }
+    }finally{
+      BUSY=false;_kpiCache.key=null;
+      finishImportProgress({created:0,updated,skipped:0,failed,done,total:targets.length,cancelled:IMPORT_CANCEL,errors});
+      await loadRefs();
+      toast(IMPORT_CANCEL?'Stopped':'Done',updated+' marked Pending BI Review'+(failed?` · ${failed} failed`:''),failed>0);
+    }
+  });
+}
+function biMarkModal(total){
+  closeOverlay();
+  const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal" style="max-width:480px"><div class="modal-head"><h3>Marking KPIs as Pending BI Review</h3></div><div class="modal-body"><div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div><div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} KPI(s)…</div><div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="imp-errors"></div></div><div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="IMPORT_CANCEL=true;this.disabled=true;this.textContent='Cancelling…'">Cancel</button></div></div>`;
+  document.body.appendChild(o);
+}
+async function viewKpiHierarchy(){
+  loading();
+  _hierFocusId=null;_hierEdgesData=[];
+  const toggle=`<div class="view-toggle"><button onclick="APP._kview='list';render()">List</button><button class="active">Hierarchy</button><button onclick="APP._kview='review';render()">BI Review</button></div>`;
+  const head=(inner)=>$('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Hierarchy','',toggle)+inner;
+  try{
+    const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value`;
+    const [all,drv]=await Promise.all([
+      L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
+      L(T.driver,{})
+    ]);
+    if(!all.length){head(`<div class="empty">▦<strong>No KPIs in scope</strong><span>Adjust the context bar.</span></div>`);return;}
+    const MAX=150;
+    if(all.length>MAX){
+      head(`<div class="empty">▦<strong>${all.length} KPIs in scope — too many to graph clearly</strong><span>Set a Department and Function in the context bar to graph their driver hierarchy, or use the List view.</span></div>`);
+      return;
+    }
+    const ids=new Set(all.map(recId));
+    // btm_kpidriverbinding is the single source of truth for the hierarchy: driver KPI → target KPI, direction + investigation order carried straight from the binding record
+    const edges=drv.map(d=>({target:lid(d,F.drv.kpi),driver:lid(d,F.drv.driver),dir:d[F.drv.dir],order:d[F.drv.order]}))
+                   .filter(e=>ids.has(e.target)&&ids.has(e.driver));
+    _hierEdgesData=edges;
+    // vertical layout, top → bottom: Process line (Sub Process + Process + Input) → Output line (Sub Output + Output) → Outcome line (Sub Outcome + Outcome)
+    const nodeW=178,nodeH=78,colGap=18,rowLabelH=26,rowGap=88,topPad=4,padX=6;
+    const KTYPE_ROWS=[[620930004,620930005,620930006],[620930001,620930003],[620930000,620930002],[null]];
+    const KTYPE_LAY=['t-process','t-output','t-outcome','t-unspecified'];
+    const KTYPE_ROW_LABEL=[['Process','Sub Process → Process → Input'],['Output','Sub Output → Output'],['Outcome','Sub Outcome → Outcome'],['Unspecified','KPI Type not set']];
+    const NR=KTYPE_ROWS.length;
+    const colOf=k=>{const t=k[F.kpi.ktype];for(let r=0;r<NR;r++){if(KTYPE_ROWS[r].includes(t))return r;}return NR-1;}; // unset/other KPI Type → Unspecified (last row)
+    const byId={};all.forEach(k=>byId[recId(k)]=k);
+    const rowOfId=id=>colOf(byId[id]);
+    const rowCount=new Array(NR).fill(0);all.forEach(k=>rowCount[colOf(k)]++);
+    // collapse an empty band to just its label, so it doesn't leave a tall void
+    const rowTops=[];let _acc=topPad;for(let r=0;r<NR;r++){rowTops[r]=_acc;_acc+=rowLabelH+(rowCount[r]?nodeH:0)+(r<NR-1?(rowCount[r]?rowGap:22):0);}
+    const rowTop=r=>rowTops[r];const graphH=_acc+12;
+    // Cluster: KPIs that drive each other share a horizontal band, so arrows stay short and don't overlap.
+    const adj={};const link=(a,b)=>{(adj[a]=adj[a]||new Set()).add(b);};
+    edges.forEach(e=>{if(byId[e.driver]&&byId[e.target]){link(e.driver,e.target);link(e.target,e.driver);}});
+    const connected=new Set(Object.keys(adj));
+    const seen=new Set(),comps=[];
+    Object.keys(adj).forEach(start=>{if(seen.has(start))return;const q=[start],ids=[];seen.add(start);while(q.length){const n=q.shift();ids.push(n);(adj[n]||new Set()).forEach(m=>{if(!seen.has(m)){seen.add(m);q.push(m);}});}comps.push(ids);});
+    comps.sort((a,b)=>b.length-a.length);
+    const nm=id=>nameOf(T.kpi,byId[id]);
+    const colpos={};let cursor=0;
+    comps.forEach(ids=>{const rws=Array.from({length:NR},()=>[]);ids.forEach(id=>rws[rowOfId(id)].push(id)); // BFS order keeps each driver next to the KPI it influences
+      const band=Math.max(1,...rws.map(r=>r.length));
+      rws.forEach((r,ri)=>{const off=(band-r.length)/2;r.forEach((id,i)=>{colpos[id]={r:ri,c:cursor+off+i};});});
+      cursor+=band;});  // no empty spacer column between clusters
+    const isoC=new Array(NR).fill(cursor),isoByRow=Array.from({length:NR},()=>[]);
+    all.forEach(k=>{const id=recId(k);if(!connected.has(id))isoByRow[colOf(k)].push(k);});
+    isoByRow.forEach((list,r)=>{list.sort((a,b)=>nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b)));list.forEach(k=>{colpos[recId(k)]={r:r,c:isoC[r]++};});});
+    const totalCols=Math.max(cursor,...isoC);
+    const colX=c=>padX+c*(nodeW+colGap);
+    const pos={};all.forEach(k=>{const id=recId(k),cp=colpos[id];if(cp)pos[id]={x:colX(cp.c),y:rowTop(cp.r)+rowLabelH};});
+    const W=Math.max(560,padX*2+Math.max(1,totalCols)*nodeW+Math.max(0,totalCols-1)*colGap);
+    const H=graphH;
+    const labels=KTYPE_ROW_LABEL;
+    const lcls=KTYPE_LAY;
+    const rowLabelHtml=labels.map((l,r)=>`<div class="hier-row-label ${lcls[r]}" style="top:${rowTop(r)}px"><strong>${l[0]}</strong><span>${l[1]}</span><em>${rowCount[r]}</em></div>`).join('');
+    const nodeHtml=all.map(k=>{const id=recId(k),p=pos[id];if(!p)return '';const t=k[F.kpi.ktype],tcls=kpiTreeTypeClass(t),tlabel=CH.kpiType[t]||'Unspecified';const tip=esc(nameOf(T.kpi,k)+(k[F.kpi.code]?'  ·  '+k[F.kpi.code]:'')+(lnm(k,F.kpi.func)?'  ·  '+lnm(k,F.kpi.func):''));return `<button class="hier-node lay${colOf(k)}" data-kpi-id="${id}" title="${tip}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px" onclick="hierNodeClick(event,'${id}')" ondblclick="hierNodeDblClick(event,'${id}')"><div class="hn-top"><span class="kpitree-badge ${tcls}" style="min-width:0;padding:1px 6px">${esc(tlabel)}</span>${statusBadge(fv(k,F.kpi.status))}</div><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||lnm(k,F.kpi.func)||'')}</small></button>`;}).join('');
+    const edgeSvg=edges.map(e=>{const s=pos[e.driver],t=pos[e.target];if(!s||!t)return '';
+      const sx=s.x+nodeW/2,tx=t.x+nodeW/2;
+      const pos_=e.dir===1, cls=pos_?'edge-pos':'edge-neg', mk=pos_?'url(#ah-pos)':'url(#ah-neg)', col=pos_?'#3f9143':'#c0392b';
+      const tip=(pos_?'Positive':'Negative')+' driver · investigation order '+(e.order||'—');
+      let d,bx,by;
+      if(s.y===t.y){ // same band → short arc dipping just below the row, so adjacent links don't overlap the cards
+        const Y=s.y+nodeH, arch=Math.min(80,26+Math.abs(tx-sx)*0.12);
+        d=`M ${sx} ${Y} C ${sx} ${Y+arch} ${tx} ${Y+arch} ${tx} ${Y}`; bx=(sx+tx)/2; by=Y+arch*0.78;
+      } else { // cross-band → vertical flow into the target's top
+        const sy=s.y+nodeH, ty=t.y, dy=Math.max(28,Math.abs(ty-sy)/2);
+        d=`M ${sx} ${sy} C ${sx} ${sy+dy} ${tx} ${ty-dy} ${tx} ${ty}`; bx=(sx+tx)/2; by=(sy+ty)/2;
+      }
+      return `<g class="hier-edge-group" data-driver="${e.driver}" data-target="${e.target}"><path class="${cls}" marker-end="${mk}" stroke-width="2" d="${d}"><title>${esc(tip)}</title></path>`+
+        `<circle cx="${bx}" cy="${by}" r="8.5" fill="${col}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${bx}" y="${by+3}" text-anchor="middle">${e.order||''}</text></g>`;}).join('');
+    const svg=`<svg class="hier-edges" width="${W}" height="${H}"><defs>
+      <marker id="ah-pos" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3f9143"/></marker>
+      <marker id="ah-neg" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c0392b"/></marker>
+      </defs>${edgeSvg}</svg>`;
+    const note=!edges.length?`<div class="inline-note">No driver connections yet. Open a KPI → <b>Drivers</b> tab and bind a Driver KPI; the arrow (with its order and ± impact) appears here.</div>`:'';
+    const panBar=`<div class="hier-toolbar"><button onclick="hierPan(-260,0)" title="Scroll left">◀</button><button onclick="hierPan(0,-160)" title="Scroll up">▲</button><button onclick="hierPan(0,160)" title="Scroll down">▼</button><button onclick="hierPan(260,0)" title="Scroll right">▶</button><button onclick="hierPanReset()" title="Back to top-left">⤒</button></div>`;
+    head(note+panBar+`<div class="hier-wrap" id="hierWrap" onmousedown="hierDragStart(event)" onclick="clearHierFocusIfBackground(event)">
+      <div class="hier-graph" style="width:${W}px;height:${H}px">${svg}${rowLabelHtml}${nodeHtml}</div></div>
+      <div class="hier-legend"><span><i style="background:#3f9143"></i>Positive driver</span><span><i style="background:#c0392b"></i>Negative driver</span><span>Arrow points from a driver to the KPI it influences · number = investigation order</span><span>Click a KPI to focus its related chain · double-click to open it</span></div>`);
+  }catch(e){
+    console.error('hierarchy',e);
+    head(`<div class="empty">⚠<strong>Could not render the hierarchy</strong><span>${esc((e&&e.message)||'Unexpected error')}. Try the List view.</span></div>`);
+  }
+}
+/* Single click = focus/fade the selected KPI's related chain; double click = open it (existing behavior) */
+let _hierClickTimer=null,_hierFocusId=null,_hierEdgesData=[];
+function hierNodeClick(e,id){
+  e.stopPropagation();
+  if(_hierClickTimer){clearTimeout(_hierClickTimer);_hierClickTimer=null;}
+  _hierClickTimer=setTimeout(()=>{toggleHierFocus(id);_hierClickTimer=null;},240);
+}
+function hierNodeDblClick(e,id){
+  e.stopPropagation();
+  if(_hierClickTimer){clearTimeout(_hierClickTimer);_hierClickTimer=null;}
+  go('#/kpis/'+id);
+}
+function toggleHierFocus(id){
+  _hierFocusId=(_hierFocusId===id)?null:id;
+  applyHierFocusStyles();
+}
+function clearHierFocusIfBackground(e){
+  if(_hierWasDragging){_hierWasDragging=false;return;}
+  if(e.target.closest('.hier-node'))return;
+  if(_hierFocusId){_hierFocusId=null;applyHierFocusStyles();}
+}
+function applyHierFocusStyles(){
+  const nodes=document.querySelectorAll('.hier-node');
+  const edgeGroups=document.querySelectorAll('.hier-edge-group');
+  if(!_hierFocusId){
+    nodes.forEach(n=>n.classList.remove('hier-faded','hier-focused','hier-related'));
+    edgeGroups.forEach(g=>g.classList.remove('hier-faded','hier-active'));
+    return;
+  }
+  const related=new Set([_hierFocusId]);
+  _hierEdgesData.forEach(e=>{
+    if(e.driver===_hierFocusId)related.add(e.target);
+    if(e.target===_hierFocusId)related.add(e.driver);
+  });
+  nodes.forEach(n=>{
+    const id=n.dataset.kpiId;
+    n.classList.remove('hier-faded','hier-focused','hier-related');
+    if(id===_hierFocusId)n.classList.add('hier-focused');
+    else if(related.has(id))n.classList.add('hier-related');
+    else n.classList.add('hier-faded');
+  });
+  edgeGroups.forEach(g=>{
+    const d=g.dataset.driver,t=g.dataset.target;
+    g.classList.remove('hier-faded','hier-active');
+    if(d===_hierFocusId||t===_hierFocusId)g.classList.add('hier-active');
+    else g.classList.add('hier-faded');
+  });
+}
+/* Pan controls for the hierarchy graph — buttons + click-drag, so wide/tall graphs don't need the whole page scrolled first */
+function hierPan(dx,dy){const el=document.getElementById('hierWrap');if(el)el.scrollBy({left:dx,top:dy,behavior:'smooth'});}
+function hierPanReset(){const el=document.getElementById('hierWrap');if(el)el.scrollTo({left:0,top:0,behavior:'smooth'});}
+let _hierDrag=null,_hierWasDragging=false;
+function hierDragStart(e){
+  if(e.target.closest('.hier-node')||e.target.closest('button'))return; // let clicks on nodes/buttons through
+  const el=e.currentTarget;
+  _hierDrag={el,x:e.pageX,y:e.pageY,sl:el.scrollLeft,st:el.scrollTop};
+  _hierWasDragging=false;
+  el.classList.add('dragging');
+  e.preventDefault();
+}
+document.addEventListener('mousemove',e=>{
+  if(!_hierDrag)return;
+  const dx=e.pageX-_hierDrag.x, dy=e.pageY-_hierDrag.y;
+  if(Math.abs(dx)>3||Math.abs(dy)>3)_hierWasDragging=true;
+  _hierDrag.el.scrollLeft=_hierDrag.sl-dx;
+  _hierDrag.el.scrollTop=_hierDrag.st-dy;
+});
+document.addEventListener('mouseup',()=>{ if(_hierDrag){_hierDrag.el.classList.remove('dragging');_hierDrag=null;} });
+async function viewKpi(id){
+  loading();
+  const k=await G(T.kpi,id);if(!k){$('#view').innerHTML='<div class="empty">Not found</div>';return;}
+  const [drivers,paths,rules,cross]=await Promise.all([
+    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:F.drv.order}),
+    L(T.path,{filter:`_${F.path.kpi}_value eq ${id}`,orderby:F.path.seq}),
+    L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}),
+    L(T.crossfn,{filter:`_${F.cf.kpi}_value eq ${id}`})
+  ]);
+  const st=fv(k,F.kpi.status);
+  const biDone=k[F.kpi.src]!=null&&k[F.kpi.dsfact]&&k[F.kpi.region]!=null&&k[F.kpi.level]!=null;
+  const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:#5f7178">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
+  const kEdit=Object.assign({__id:id},k);
+  $('#view').innerHTML=`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>
+    <div class="record-head"><div><div class="eyebrow">KPI · Layer ${esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
+      <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${statusBadge(st)}</div>
+      <div class="head-actions">${k[F.kpi.status]===1?`<button class="btn primary" onclick="submitKpi('${id}')">Submit for BI Review</button>`:''}<button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
+    ${review}
+    <div class="overview-grid" style="margin-top:16px">
+      <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
+        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dt><dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
+        <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd><dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>
+        <dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd><dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
+      <div class="surface"><h3>Scope &amp; RACI</h3><dl class="details">
+        <dt>Department</dt><dd>${esc(lnm(k,F.kpi.dept))}</dd><dt>Function</dt><dd>${esc(lnm(k,F.kpi.func))}</dd><dt>Process</dt><dd>${esc(lnm(k,F.kpi.process)||'—')}</dd>
+        <dt>Owner (R)</dt><dd>${esc(lnm(k,F.kpi.owner)||'—')}</dd><dt>Function Owner (A)</dt><dd>${esc(lnm(k,F.kpi.fowner)||'—')}</dd></dl></div></div>
+    <div class="surface"><h3>BI / Measurement ${biDone?'<span class="badge teal" style="margin-left:6px"><i></i>Reviewed</span>':'<span class="badge amber" style="margin-left:6px"><i></i>Pending BI</span>'}</h3><dl class="details">
+        <dt>Source System</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd><dt>Data Source (Fact)</dt><dd>${esc(k[F.kpi.dsfact]||'—')}</dd>
+        <dt>Refresh Frequency</dt><dd>${esc(fv(k,F.kpi.ref)||'—')}</dd><dt>Measurement Frequency</dt><dd>${esc(fv(k,F.kpi.mfreq)||'—')}</dd>
+        <dt>Tech Owner</dt><dd>${esc(fv(k,F.kpi.tech)||'—')}</dd><dt>Data Owner</dt><dd>${esc(lnm(k,F.kpi.dataowner)||'—')}</dd>
+        <dt>Region</dt><dd>${esc(fv(k,F.kpi.region)||'—')}</dd><dt>KPI Level</dt><dd>${esc(fv(k,F.kpi.level)||'—')}</dd>
+        <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd><dt>Reviewed</dt><dd>${k[F.kpi.revdate]?fmtDate(k[F.kpi.revdate]):'—'}${k[F.kpi.revcomment]?(' · '+esc(k[F.kpi.revcomment])):''}</dd></dl></div>
+    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir))}</td><td>${d[F.drv.weight]}%</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:#7d8b91">No drivers bound.</p>'}</div>
+    <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:#95a5aa">→</span>'):'<span style="font-size:11px;color:#7d8b91">No path.</span>'}</div></div>
+      <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:#7d8b91">None.</span>'}</div></div>
+    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op))} ${r[F.rul.val]} · ${esc(r[F.rul.dur])}</td><td>${esc(fv(r,F.rul.action))}</td><td>${esc(lnm(r,F.rul.owner))}</td><td>${r[F.rul.due]}d</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:#7d8b91">No decision rules.</p>'}</div>`;
+}
+function submitKpi(id){confirmModal('Submit for BI Review?','The KPI enters the BI Reviewer queue. BI will complete Source, Data Source, Frequencies, Region and KPI Level, then approve.','Submit',async()=>{
+  const cur=await G(T.kpi,id);
+  if(cur&&cur[F.kpi.status]!==1){toast('Already submitted','This KPI was already submitted for BI review by another user.',true);await loadRefs();viewKpi(id);return;}
+  const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);toast('Submitted','KPI is now Pending BI Review');await loadRefs();viewKpi(id);});}
+
+/* BI Review screen — the reviewer fills the BI-only fields (mandatory) then Approves, or Rejects with a comment */
+async function biReview(id){
+  const k=await G(T.kpi,id); if(!k){toast('Not found','',true);return;}
+  APP._bi={id};
+  const g=(f,fb)=>k[f]!=null?k[f]:fb;
+  drawer('BI Review — '+esc(nameOf(T.kpi,k)),'Complete the BI-owned fields, then Approve (→ Active) or Reject (→ Draft). Starred fields are required to approve.',
+    `<div class="inline-note">Authored context — <b>${esc(nameOf(T.kpi,k))}</b> · ${esc(lnm(k,F.kpi.dept))} / ${esc(lnm(k,F.kpi.func))} · ${esc(fv(k,F.kpi.ktype)||'')} · ${esc(k[F.kpi.formula]||'')}</div>
+     <div class="form-grid" style="margin-top:12px">
+       <div class="field"><span>Source System <b>*</b></span><select id="b_src">${selOpts(CH.sourceSystem,g(F.kpi.src,1))}</select></div>
+       <div class="field"><span>Data Source (Dataverse table) <b>*</b></span><input id="b_dsfact" value="${esc(g(F.kpi.dsfact,'')||'')}" placeholder="Dataverse table"></div>
+       <div class="field"><span>Refresh Frequency <b>*</b></span><select id="b_ref">${selOpts(CH.refreshFreq,g(F.kpi.ref,4))}</select></div>
+       <div class="field"><span>Measurement Frequency <b>*</b></span><select id="b_mfreq">${selOpts(CH.measurementFreq,g(F.kpi.mfreq,3))}</select></div>
+       <div class="field"><span>Tech Owner <b>*</b></span><select id="b_tech">${selOpts(CH.techOwner,g(F.kpi.tech,1))}</select></div>
+       <div class="field"><span>Region <b>*</b></span><select id="b_region">${selOpts(CH.region,g(F.kpi.region,1))}</select></div>
+       <div class="field"><span>KPI Level <b>*</b></span><select id="b_level">${selOpts(CH.kpiLevel,g(F.kpi.level,620930001))}</select></div>
+       <div class="field"><span>Data Owner <small style="color:var(--text-muted)">(role, optional)</small></span><select id="b_dataowner"><option value="">—</option>${refOpts(T.role,lid(k,F.kpi.dataowner)||'')}</select></div>
+     </div>
+     <div class="form-actions" style="margin-top:16px"><button class="btn danger" onclick="biReject('${id}')">Reject → Draft</button>
+       <button class="btn primary" onclick="once(this,biApprove,'${id}')">Approve &amp; Activate</button></div>`, true);
+}
+function biCollect(){
+  const v=k=>{const e=document.getElementById(k);return e?e.value:'';};
+  const p={};
+  p[F.kpi.src]=+v('b_src'); p[F.kpi.dsfact]=v('b_dsfact').trim(); p[F.kpi.ref]=+v('b_ref');
+  p[F.kpi.mfreq]=+v('b_mfreq'); p[F.kpi.tech]=+v('b_tech'); p[F.kpi.region]=+v('b_region'); p[F.kpi.level]=+v('b_level');
+  return p;
+}
+async function biApprove(id){
+  // validate BI-mandatory (role Data Owner excluded)
+  for(const [idk,label] of BIREQ){const e=document.getElementById(idk);const val=e?e.value:'';if(val===''||val==null){toast('Missing required field',label+' is required to approve',true);return;}}
+  const p=biCollect();
+  p[F.kpi.status]=3; p[F.kpi.pm]=1; p[F.kpi.revdate]=new Date().toISOString();
+  const dataOwner=document.getElementById('b_dataowner').value;
+  if(dataOwner)Object.assign(p,B(T.kpi,F.kpi.dataowner,T.role,dataOwner));
+  try{
+    const cur=await G(T.kpi,id);
+    if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);return;}
+    await U(T.kpi,id,p);toast('Approved','BI fields saved · KPI is Active · PM handoff pending');closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);}catch(e){toast('Approve failed',(e&&e.message),true);}
+}
+function biReject(id){
+  drawer('Reject KPI','A comment is mandatory on rejection (BRL-BTM-11). The KPI returns to Draft for the author.',
+    `<div class="field wide"><span>Reason <b>*</b></span><textarea id="rej"></textarea></div>
+     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn danger" onclick="once(this,doKpiReject,'${id}')">Reject → Draft</button></div></div>`);
+}
+async function doKpiReject(id){const c=document.getElementById('rej').value.trim();if(!c){toast('Comment required','',true);return;}const cur=await G(T.kpi,id);if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);return;}const d={};d[F.kpi.status]=1;d[F.kpi.revcomment]=c;d[F.kpi.revdate]=new Date().toISOString();await U(T.kpi,id,d);toast('Rejected','Returned to Draft');closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);}
+
+/* ---- KPI builder: author-stage fields. BI-review fields are filled on the BI Review screen ---- */
+const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookups excluded
+  identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_ktype','KPI Type'],['k_layer','KPI Layer'],['k_pol','Polarity']],
+  process:[['k_proc','Primary Process']],
+  formula:[['k_formula','KPI Formula'],['k_unit','Unit of Measure'],['k_agg','Aggregation Rule']],
+  thresholds:[['k_sev','Threshold Severity']]
+};
+const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
+const reqTabOf={k_name:1,k_bname:1,k_def:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
+
+/* BI-review mandatory (filled by BI on the review screen) — role lookups (Data Owner) excluded */
+const BIREQ=[['b_src','Source System'],['b_dsfact','Data Source (Fact)'],['b_ref','Refresh Frequency'],['b_mfreq','Measurement Frequency'],['b_tech','Tech Owner'],['b_region','Region'],['b_level','KPI Level']];
+
+const KDEFAULTS=()=>{const o={};o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;o[F.kpi.sev]=2;return o;};
+function newKpi(){
+  if(!APP.ctx.dept||!APP.ctx.func){toast('Pick scope first','Set Department and Function in the context bar before creating a KPI',true);return;}
+  APP._kediting=''; APP._kstep=1;
+  APP._kdraft=Object.assign(KDEFAULTS(),{ __drivers:[],__paths:[],__cross:[],__rules:[] });
+  kpiBuilder();
+}
+async function editKpi(id){
+  const k=await G(T.kpi,id); if(!k){toast('Not found','',true);return;}
+  const d={ __drivers:[],__paths:[],__cross:[],__rules:[] };
+  Object.assign(d, KDEFAULTS());  // defaults underneath, so unset choices are still valid/editable
+  // scalar + choice fields
+  ['ktype','layer','pol','level','region','unit','agg','sev','src','ref','mfreq','tech'].forEach(f=>{ if(k[F.kpi[f]]!==undefined&&k[F.kpi[f]]!==null)d[F.kpi[f]]=k[F.kpi[f]]; });
+  [PRIMARY[T.kpi],F.kpi.code,F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(f=>{ if(k[f]!=null)d[f]=k[f]; });
+  // lookups
+  d.__proc=lid(k,F.kpi.process)||''; d.__section=lid(k,F.kpi.section)||''; d.__dept=lid(k,F.kpi.dept)||''; d.__func=lid(k,F.kpi.func)||'';
+  d.__owner=lid(k,F.kpi.owner)||''; d.__fowner=lid(k,F.kpi.fowner)||''; d.__aowner=lid(k,F.kpi.aowner)||''; d.__eowner=lid(k,F.kpi.eowner)||''; d.__dataowner=lid(k,F.kpi.dataowner)||'';
+  // existing children
+  const [drv,pth,crf,rul]=await Promise.all([
+    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:F.drv.order}),
+    L(T.path,{filter:`_${F.path.kpi}_value eq ${id}`,orderby:F.path.seq}),
+    L(T.crossfn,{filter:`_${F.cf.kpi}_value eq ${id}`}),
+    L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}) ]);
+  d.__drivers=drv.map(x=>({__id:recId(x),driver:lid(x,F.drv.driver),driverName:lnm(x,F.drv.driver),dir:x[F.drv.dir],weight:x[F.drv.weight],order:x[F.drv.order],desc:x[F.drv.desc]||''}));
+  d.__paths=pth.map(x=>({__id:recId(x),type:x[F.path.type],process:lid(x,F.path.process),processName:lnm(x,F.path.process),seq:x[F.path.seq]}));
+  d.__cross=crf.map(x=>({__id:recId(x),role:lid(x,F.cf.role),roleName:lnm(x,F.cf.role),func:lid(x,F.cf.func),funcName:lnm(x,F.cf.func),type:x[F.cf.type]||''}));
+  d.__rules=rul.map(x=>({__id:recId(x),name:x[F.rul.name],op:x[F.rul.op],val:x[F.rul.val],dur:x[F.rul.dur],action:x[F.rul.action],owner:lid(x,F.rul.owner),ownerName:lnm(x,F.rul.owner),due:x[F.rul.due],esccond:x[F.rul.esccond]||'',escowner:lid(x,F.rul.escowner),appr:!!x[F.rul.appr]}));
+  APP._kediting=id; APP._kstep=1; APP._kdraft=d; kpiBuilder();
+}
+
+function fieldSel(id,map,val,req){return `<div class="field"><span>${id}</span></div>`;}
+function kpiBuilder(){
+  const id=APP._kediting||''; APP._kdraft=APP._kdraft||{__drivers:[],__paths:[],__cross:[],__rules:[]};
+  const step=APP._kstep||1; const d=APP._kdraft;
+  const g=(f,fb)=>d[f]!==undefined&&d[f]!==null?d[f]:fb;
+  const kdept=id?(d.__dept||APP.ctx.dept):APP.ctx.dept; const kfunc=id?(d.__func||APP.ctx.func):APP.ctx.func;
+  const bar=KTABS.map((n,i)=>`<button class="${step===i+1?'active':(step>i+1?'done':'')}" onclick="APP._kstep=${i+1};rebuildKpi()"><span>${i+1}</span>${n}</button>`).join('');
+  const M='<b>*</b>';
+  let f='';
+  if(step===1) f=`<div class="form-grid">
+    <div class="field wide"><span>KPI Name ${M}</span><input id="k_name" value="${esc(g(PRIMARY[T.kpi],'')||'')}"></div>
+    <div class="field wide"><span>KPI Business Name ${M}</span><input id="k_bname" value="${esc(g(F.kpi.bname,'')||'')}"></div>
+    <div class="field wide"><span>Business Definition ${M}</span><textarea id="k_def">${esc(g(F.kpi.def,'')||'')}</textarea></div>
+    <div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>
+    <div class="field"><span>KPI Layer ${M}</span><select id="k_layer">${selOpts(CH.kpiLayer,g(F.kpi.layer,2))}</select></div>
+    <div class="field"><span>Polarity ${M}</span><select id="k_pol">${selOpts(CH.polarity,g(F.kpi.pol,1))}</select></div></div>
+    <div class="inline-note">KPI Code &amp; Context ID are generated on save. Source, Region, KPI Level and BI fields are completed at <b>BI Review</b>.</div>`;
+  else if(step===2) f=`<div class="form-grid">
+    <div class="field"><span>Department</span><select id="k_dept" disabled>${refOpts(T.dept,id?(d.__dept||APP.ctx.dept):APP.ctx.dept)}</select></div>
+    <div class="field"><span>Function</span><select id="k_func" disabled>${refOpts(T.func,id?(d.__func||APP.ctx.func):APP.ctx.func)}</select></div>
+    <div class="field wide"><span>Section <small style="color:var(--text-muted)">(optional)</small></span><select id="k_section"><option value="">— none —</option>${refOpts(T.section,d.__section||'')}</select></div></div>
+    <div class="inline-note">Department &amp; Function are inherited from the context bar and locked. Sector is derived automatically.</div>`;
+  else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>`
+    + relatedSection('paths','Process Paths',['Type','Process','Seq'],d.__paths.map(p=>[CH.pathType[p.type]||'—',p.processName||refName(T.process,p.process),p.seq]),
+      `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,'')}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
+  else if(step===4) f=`<div class="form-grid">
+    <div class="field wide"><span>KPI Formula (business expression) ${M}</span><textarea id="k_formula" placeholder="e.g. Booked Patients / Total Leads × 100">${esc(g(F.kpi.formula,'')||'')}</textarea></div>
+    <div class="field"><span>Unit of Measure ${M}</span><select id="k_unit" onchange="rebuildKpi()">${selOpts(CH.unit,g(F.kpi.unit,1))}</select></div>
+    <div class="field"><span>Aggregation Rule ${M}</span><select id="k_agg">${selOpts(CH.aggRule,g(F.kpi.agg,989230000))}</select></div>
+    ${(+g(F.kpi.unit,1)===7)?`<div class="field"><span>Numerator Measure</span><input id="k_num" value="${esc(g(F.kpi.num,'')||'')}"></div>
+    <div class="field"><span>Denominator Measure</span><input id="k_den" value="${esc(g(F.kpi.den,'')||'')}"></div>`:''}</div>
+    <div class="inline-note">Business formula only — no DAX. Numerator / Denominator appear when Unit = Ratio.</div>`;
+  else if(step===5) f=`<div class="form-grid">
+    <div class="field"><span>Threshold Severity ${M}</span><select id="k_sev">${selOpts(CH.thresholdSev,g(F.kpi.sev,2))}</select></div>
+    <div class="field wide"><span>Investigation Steps</span><textarea id="k_inv">${esc(g(F.kpi.inv,'')||'')}</textarea></div></div>`
+    + relatedSection('rules','Decision Rules',['Rule','Condition','Action','Due'],d.__rules.map(r=>[r.name,(CH.condOperator[r.op]||'')+' '+r.val+(r.dur?(' · '+r.dur):''),CH.actionType[r.action]||'',r.due+'d']),
+      `<input id="ru_name" placeholder="Rule name *" style="max-width:150px"><select id="ru_op">${selOpts(CH.condOperator,1)}</select><input id="ru_val" type="number" placeholder="Value *" style="max-width:90px"><input id="ru_dur" placeholder="Duration *" style="max-width:120px"><select id="ru_action">${selOpts(CH.actionType,1)}</select><select id="ru_owner"><option value="">Action owner…</option>${refOpts(T.role,'')}</select><input id="ru_due" type="number" placeholder="Due days *" style="max-width:90px"><label class="chk"><input type="checkbox" id="ru_appr"> Approval</label><button class="btn sm primary" onclick="addRule()">Add</button>`);
+  else if(step===6) f=`<div class="form-grid">
+    <div class="field"><span>KPI Owner Role — R</span><select id="k_owner"><option value="">—</option>${refOpts(T.role,d.__owner||'')}</select></div>
+    <div class="field"><span>Function Owner — A</span><select id="k_fowner"><option value="">—</option>${refOpts(T.role,d.__fowner||'')}</select></div>
+    <div class="field"><span>Action Owner — C</span><select id="k_aowner"><option value="">—</option>${refOpts(T.role,d.__aowner||'')}</select></div>
+    <div class="field"><span>Escalation Owner — I</span><select id="k_eowner"><option value="">—</option>${refOpts(T.role,d.__eowner||'')}</select></div>
+    <div class="field"><span>Data Owner</span><select id="k_dataowner"><option value="">—</option>${refOpts(T.role,d.__dataowner||'')}</select></div></div>
+    <div class="inline-note">RACI role assignments are optional here and can be completed during BI review.</div>`;
+  else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight','Order'],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),x.order]),
+      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(APP.ctx.dept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px"><input id="dr_order" type="number" placeholder="Order" style="max-width:80px"><input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
+  else f=relatedSection('cross','Cross-Function Contributors',['Role','Function','Contribution'],d.__cross.map(x=>[x.roleName||refName(T.role,x.role),x.funcName||refName(T.func,x.func),x.type||'—']),
+      `<select id="cf_role"><option value="">Role…</option>${refOpts(T.role,'')}</select><select id="cf_func"><option value="">Contributing function…</option>${refOpts(T.func,'')}</select><input id="cf_type" placeholder="How they contribute" style="max-width:180px"><button class="btn sm primary" onclick="addCross()">Add</button>`);
+  drawer(id?('Edit KPI \u2014 '+(g(PRIMARY[T.kpi],'')||'')):'New KPI','Department & Function inherited from the context bar. Add related records on any tab — no need to save first.',
+    `${id?`<div class="kpi-editing-banner">Editing KPI: <strong>${esc(g(PRIMARY[T.kpi],'')||'(unnamed)')}</strong>${g(F.kpi.code,'')?`<span class="mono">${esc(g(F.kpi.code,''))}</span>`:''}</div>`:''}<div class="steps">${bar}</div><div id="kstep-body">${f}</div>
+     <div class="form-actions"><button class="btn" ${step===1?'disabled':''} onclick="APP._kstep=${step-1};rebuildKpi()">← Back</button>
+     <div style="display:flex;gap:8px">${step<8?`<button class="btn" onclick="APP._kstep=${step+1};rebuildKpi()">Next →</button>`:''}<button class="btn primary" onclick="once(this,saveKpi)">${id?'Save':'Save Draft'}</button></div></div>`,true);
+}
+function relatedSection(kind,title,cols,rows,addForm){
+  const head=cols.map(c=>`<th>${c}</th>`).join('')+'<th></th>';
+  const body=rows.length?rows.map((r,i)=>`<tr>${r.map(c=>`<td>${esc(String(c==null?'':c))}</td>`).join('')}<td style="text-align:right"><button class="lnk-del" onclick="delRelated('${kind}',${i})">remove</button></td></tr>`).join(''):`<tr><td colspan="${cols.length+1}" style="color:var(--text-muted);font-size:12px">None added yet.</td></tr>`;
+  return `<div class="rel-block"><h4 class="rel-title">${title} <span class="rel-count">${rows.length}</span></h4>
+    <div class="rel-add">${addForm}</div>
+    <div class="table-wrap" style="margin-top:10px"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></div>`;
+}
+function delRelated(kind,i){collectKpi();const map={drivers:'__drivers',paths:'__paths',cross:'__cross',rules:'__rules'};const dmap={drivers:'__driversDel',paths:'__pathsDel',cross:'__crossDel',rules:'__rulesDel'};
+  const removed=APP._kdraft[map[kind]].splice(i,1)[0];
+  if(removed&&removed.__id){(APP._kdraft[dmap[kind]]=APP._kdraft[dmap[kind]]||[]).push(removed.__id);} // queue the existing record for deletion on Save
+  rebuildKpi();}
+const gv=k=>{const e=document.getElementById(k);return e?e.value:'';};
+function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Process required','',true);return;}const seq=gv('pa_seq');if(!seq){toast('Sequence required','',true);return;}
+  if(APP._kdraft.__paths.some(x=>x.process===proc)){toast('Process already added','This process is already in this KPI\u2019s path list',true);return;}
+  if(APP._kdraft.__paths.some(x=>+x.seq===+seq)){toast('Sequence already used','Another path on this KPI already uses this sequence',true);return;}
+  APP._kdraft.__paths.push({type:+gv('pa_type'),process:proc,processName:refName(T.process,proc),seq:+seq});rebuildKpi();}
+function addRule(){collectKpi();const name=gv('ru_name').trim();if(!name){toast('Rule name required','',true);return;}if(!gv('ru_val')){toast('Threshold value required','',true);return;}if(!gv('ru_dur').trim()){toast('Duration required','',true);return;}if(!gv('ru_due')){toast('Due days required','',true);return;}APP._kdraft.__rules.push({name,op:+gv('ru_op'),val:+gv('ru_val'),dur:gv('ru_dur'),action:+gv('ru_action'),owner:gv('ru_owner'),due:+gv('ru_due'),appr:document.getElementById('ru_appr').checked});rebuildKpi();}
+function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(!gv('dr_weight')){toast('Weight required','',true);return;}if(!gv('dr_order')){toast('Investigation order required','',true);return;}
+  const ord=+gv('dr_order');
+  if(APP._kdraft.__drivers.some(x=>x.driver===dk)){toast('Driver already added','This KPI is already bound as a driver',true);return;}
+  if(APP._kdraft.__drivers.some(x=>+x.order===ord)){toast('Order already used','Another driver on this KPI already uses this investigation order',true);return;}
+  APP._kdraft.__drivers.push({driver:dk,driverName:refName(T.kpi,dk),dir:+gv('dr_dir'),weight:+gv('dr_weight'),order:ord,desc:gv('dr_desc')});rebuildKpi();}
+function addCross(){collectKpi();const fn=gv('cf_func');if(!fn){toast('Contributing function required','',true);return;}APP._kdraft.__cross.push({role:gv('cf_role'),roleName:refName(T.role,gv('cf_role')),func:fn,funcName:refName(T.func,fn),type:gv('cf_type')});rebuildKpi();}
+
+function collectKpi(){
+  const g=k=>{const e=document.getElementById(k);return e?e.value:undefined;};
+  const txt={k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_num:F.kpi.num,k_den:F.kpi.den,k_inv:F.kpi.inv,k_dsfact:F.kpi.dsfact};
+  const cho={k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech};
+  const look={k_proc:'__proc',k_section:'__section',k_owner:'__owner',k_fowner:'__fowner',k_aowner:'__aowner',k_eowner:'__eowner',k_dataowner:'__dataowner'};
+  Object.keys(txt).forEach(k=>{const v=g(k);if(v!==undefined)APP._kdraft[txt[k]]=v;});
+  Object.keys(cho).forEach(k=>{const v=g(k);if(v!==undefined&&v!=='')APP._kdraft[cho[k]]=+v;});
+  Object.keys(look).forEach(k=>{const v=g(k);if(v!==undefined)APP._kdraft[look[k]]=v;});
+  return APP._kdraft;
+}
+function rebuildKpi(){collectKpi();kpiBuilder();}
+function gotoReqTab(idk){APP._kstep=reqTabOf[idk]||1;rebuildKpi();setTimeout(()=>{const e=document.getElementById(idk);if(e)e.focus();},60);}
+async function saveKpi(){
+  collectKpi();const d=APP._kdraft;const id=APP._kediting||'';
+  // mandatory validation (role lookups excluded by design)
+  for(const grp of Object.values(KREQ)) for(const [idk,label] of grp){
+    const fieldKey = ({k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_dsfact:F.kpi.dsfact})[idk];
+    const lookKey = ({k_proc:'__proc'})[idk];
+    const choKey = ({k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
+    const val = fieldKey?d[fieldKey] : lookKey?d[lookKey] : choKey?d[choKey] : undefined;
+    if(val===undefined||val===null||String(val).trim()===''){ toast('Missing required field',label+' is required',true); gotoReqTab(idk); return; }
+  }
+  const payload={};
+  payload[PRIMARY[T.kpi]]=d[PRIMARY[T.kpi]];
+  [F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  [F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,F.kpi.sev,F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  if(!id){payload[F.kpi.status]=1;payload[F.kpi.phase]=1;}
+  const deptId=id?(d.__dept||APP.ctx.dept):APP.ctx.dept, funcId=id?(d.__func||APP.ctx.func):APP.ctx.func;
+  if(deptId)Object.assign(payload,B(T.kpi,F.kpi.dept,T.dept,deptId));
+  if(funcId)Object.assign(payload,B(T.kpi,F.kpi.func,T.func,funcId));
+  if(d.__proc)Object.assign(payload,B(T.kpi,F.kpi.process,T.process,d.__proc));
+  if(d.__section)Object.assign(payload,B(T.kpi,F.kpi.section,T.section,d.__section));
+  if(d.__owner)Object.assign(payload,B(T.kpi,F.kpi.owner,T.role,d.__owner));
+  if(d.__fowner)Object.assign(payload,B(T.kpi,F.kpi.fowner,T.role,d.__fowner));
+  if(d.__aowner)Object.assign(payload,B(T.kpi,F.kpi.aowner,T.role,d.__aowner));
+  if(d.__eowner)Object.assign(payload,B(T.kpi,F.kpi.eowner,T.role,d.__eowner));
+  if(d.__dataowner)Object.assign(payload,B(T.kpi,F.kpi.dataowner,T.role,d.__dataowner));
+  try{
+    let kid=id;
+    if(id)await U(T.kpi,id,payload); else kid=await C(T.kpi,payload);
+    // KPI Context ID (client-side, no flow)
+    const saved=await G(T.kpi,kid);
+    const code=saved&&saved[F.kpi.code]?saved[F.kpi.code]:('KPI-'+kid.slice(0,6));
+    const fname=lnm(saved||{},F.kpi.func)||refName(T.func,funcId)||'Fn';
+    const ctxId='KPI_Context_'+code+'_'+fname;
+    if(!saved||saved[F.kpi.ctx]!==ctxId){const cu={};cu[F.kpi.ctx]=ctxId;await U(T.kpi,kid,cu);}
+    // create the staged related records (skip those already saved)
+    for(const p of d.__paths) if(!p.__id){const r={};r[F.path.type]=p.type;r[F.path.seq]=p.seq;Object.assign(r,B(T.path,F.path.kpi,T.kpi,kid),B(T.path,F.path.process,T.process,p.process));await C(T.path,r);}
+    for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
+    for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await C(T.crossfn,r);}
+    for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
+    // delete related records the user removed from the form
+    const _del=[['__crossDel',T.crossfn],['__driversDel',T.driver],['__pathsDel',T.path],['__rulesDel',T.rule]];
+    for(const [key,ent] of _del){for(const did of (d[key]||[])){try{await D(ent,did);}catch(e){}}}
+    APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
+    toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
+    if(id)viewKpi(id); else viewKpis();
+  }catch(e){toast('Save failed',(e&&e.message),true);}
+}
+
+/* ============================================================================
+   ORGANIZATION (read-only views over live OD tables)
+   ============================================================================ */
+async function viewOrg(){
+  loading();
+  const [depts,funcs,roles]=await Promise.all([L(T.dept,{select:PRIMARY[T.dept],orderby:PRIMARY[T.dept]}),L(T.func,{select:`${PRIMARY[T.func]},_${F.funcDept}_value`}),L(T.role,{orderby:PRIMARY[T.role]})]);
+  const funcIds=new Set(funcs.map(recId));
+  const roleFuncId=r=>{for(const k in r){if(k.slice(-6)==='_value'&&k.indexOf('@')<0){const v=r[k];if(v&&funcIds.has(v))return v;}}return '';};
+  const rolesOf=fid=>roles.filter(r=>roleFuncId(r)===fid);
+  const flt=APP._orgflt||'all';
+  let ds=depts; if(APP.ctx.dept) ds=ds.filter(d=>recId(d)===APP.ctx.dept);
+  const matchFunc=f=>{if(APP.ctx.func&&recId(f)!==APP.ctx.func)return false;const n=rolesOf(recId(f)).length;if(flt==='has')return n>0;if(flt==='none')return n===0;return true;};
+  const tree=ds.map(d=>{const did=recId(d);
+    const fs=funcs.filter(f=>lid(f,F.funcDept)===did).filter(matchFunc);
+    if((APP.ctx.func||flt!=='all')&&!fs.length)return '';
+    return `<div class="surface" style="margin-bottom:12px"><h3>${esc(nameOf(T.dept,d))}</h3>`+
+      (fs.length?fs.map(f=>{const rs=rolesOf(recId(f));
+        return `<div style="margin:8px 0 8px 2px"><strong style="font-size:12.5px;color:var(--primary-dark)">${esc(nameOf(T.func,f))}</strong> <span class="badge ${rs.length?'teal':'grey'}" style="margin-left:6px"><i></i>${rs.length} role${rs.length===1?'':'s'}</span>
+          <div style="margin:6px 0 0 14px">${rs.map(r=>`<div style="font-size:11.5px;padding:3px 0;color:var(--text-secondary)">• ${esc(nameOf(T.role,r))}</div>`).join('')||'<span style="font-size:10.5px;color:var(--text-muted)">no roles assigned</span>'}</div></div>`;}).join(''):'<span style="font-size:10.5px;color:var(--text-muted);margin-left:2px">no functions match this filter</span>')+`</div>`;}).filter(Boolean).join('');
+  const bar=`<div class="filterbar"><div class="view-toggle"><button class="${flt==='all'?'active':''}" onclick="APP._orgflt='all';viewOrg()">All functions</button><button class="${flt==='has'?'active':''}" onclick="APP._orgflt='has';viewOrg()">Has roles</button><button class="${flt==='none'?'active':''}" onclick="APP._orgflt='none';viewOrg()">No roles</button></div><span style="font-size:11.5px;color:var(--text-muted)">Scoped by Department &amp; Function in the context bar · filter functions by whether they have roles</span></div>`;
+  $('#view').innerHTML=pageHead('Organization · OD Slice','Org Chart','Department → Function → Role, scoped by the context bar.','')+bar+(tree||`<div class="empty">▦<strong>No organization records in scope</strong><span>Adjust the context bar or the filter.</span></div>`);
+}
+async function viewJd(){
+  if(!_jdCache.roles){
+    loading();
+    const [roles,funcs]=await Promise.all([L(T.role,{orderby:PRIMARY[T.role]}),L(T.func,{select:`${PRIMARY[T.func]},_${F.funcDept}_value`})]);
+    _jdCache.roles=roles;_jdCache.funcs=funcs;
+  }
+  const search=`<div class="filterbar"><input id="jdSearch" class="search" placeholder="Search role or function…" value="${esc(APP._jdsearch||'')}" oninput="jdSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">One Active JD per role · scoped by Department &amp; Function from the context bar</span></div>`;
+  $('#view').innerHTML=pageHead('Organization · OD Slice','JD Library','Job Descriptions per role, scoped by the context bar.','')+search+`<div id="jd-body">${jdTableHtml((APP._jdsearch||'').trim().toLowerCase())}</div>`;
+}
+function jdTableHtml(q){
+  const roles=_jdCache.roles||[],funcs=_jdCache.funcs||[];
+  const funcIds=new Set(funcs.map(recId));
+  const funcOf=r=>{for(const k in r){if(k.slice(-6)==='_value'&&k.indexOf('@')<0){const v=r[k];if(v&&funcIds.has(v))return funcs.find(f=>recId(f)===v);}}return null;};
+  const funcDeptOf=r=>{const f=funcOf(r);return f?lid(f,F.funcDept):'';};
+  let rs=roles.map(r=>({r,f:funcOf(r)}));
+  if(APP.ctx.func)rs=rs.filter(x=>x.f&&recId(x.f)===APP.ctx.func);
+  else if(APP.ctx.dept)rs=rs.filter(x=>funcDeptOf(x.r)===APP.ctx.dept);
+  if(q)rs=rs.filter(x=>nameOf(T.role,x.r).toLowerCase().includes(q)||(x.f?nameOf(T.func,x.f):'').toLowerCase().includes(q));
+  return rs.length?`<div class="table-wrap"><table><thead><tr><th>Role</th><th>Function</th><th>Job Description</th></tr></thead><tbody>`+
+    rs.map(x=>`<tr><td><strong>${esc(nameOf(T.role,x.r))}</strong></td><td>${esc(x.f?nameOf(T.func,x.f):'—')}</td><td><span class="badge grey"><i></i>Authored in OD module</span></td></tr>`).join('')+
+    `</tbody></table><div class="table-foot">${rs.length} role(s) in scope. JD authoring (9-tab) and the BT Lead → Dept Head → HRBP approval chain live in the Organization Design module.</div></div>`:`<div class="empty">▦<strong>No roles in scope</strong><span>Adjust the context bar or search.</span></div>`;
+}
+function jdSearch(v){APP._jdsearch=v;const el=document.getElementById('jd-body');if(el)el.innerHTML=jdTableHtml((v||'').trim().toLowerCase());}
+async function viewCr(){
+  loading();
+  $('#view').innerHTML=pageHead('Organization · OD Slice','Change Requests','Routing by type — Structure: BT→Dept Head. JD: BT→Dept Head→HRBP. Specialization: BT→HRBP (skips Dept Head).','')+
+    `<div class="banner">ℹ Organization-Design Change Requests (Role / JD / Specialization) are governed by the OD module. Process Change Requests live on each Process record under its Change Requests tab.</div>
+     <div class="empty">Connect the OD Change Request table to list records here.</div>`;
+}
+
+/* ============================================================================
+   1 · SETUP — KPI Catalogue / Driver Bindings / Org Linkage
+   Region (crd04_regions) and Business Unit (the native businessunit table) are independent,
+   flat lookups — a KPI links to Region via strategy_region and to Business Unit via the OOB
+   owningbusinessunit field. Department + Function reuse the same APP.ctx used by the rest of the app.
+   ============================================================================ */
+/* Region/Business Unit/Department/Function all live as chips in the global topbar (shell()) now.
+   This just guarantees Department + Function resolve to a concrete selection when a Setup screen
+   is entered, the same way the topbar ctx-bar already behaves for Department + Function elsewhere. */
+function ensureSetupScope(){
+  if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=recId(CACHE.dept[0]);
+  const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
+  if(!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+}
+async function setSuRegion(v){
+  APP._suRegion=v;
+  // shellFor() only rebuilds the top bar's own HTML (where the BU <select>'s options live) when
+  // the active screen id changes — resetting _activeNav forces that rebuild on every call, the
+  // same trick setCtx() already uses for Department → Function. Without this, ensureBuForRegion()
+  // correctly refetches the Region-scoped list, but the dropdown never actually shows it.
+  _activeNav='';
+  render();   // reflect the Region change immediately; the BU list catches up right after
+  await ensureBuForRegion();
+  // If the currently-picked Business Unit isn't in the freshly-fetched, Region-scoped list, drop
+  // it — otherwise the BU dropdown would show a selected value no longer even in its own options.
+  if(APP._suBu && _buByRegion.rows && !_buByRegion.rows.some(u=>recId(u)===APP._suBu)) APP._suBu='';
+  _activeNav='';
+  render();
+}
+function setSuBu(v){APP._suBu=v;_activeNav='';render();}
+/* KPI rows in scope, further narrowed by the selected Region and/or Business Unit (independent, optional filters) */
+function setupKpiRows(){
+  return _kcatCache.rows||[];
+}
+
+/* -------- KPI Catalogue -------- */
+async function viewSetupKpis(){
+  loading();
+  await loadRefsIfNeeded();
+  ensureSetupScope();
+  // Every scope-bar filter (Region, Department, Function, Business Unit) is part of the actual
+  // OData query and the cache key — changing any of them forces a fresh server round-trip with
+  // the new filter applied, never a client-side re-filter of a now-stale local dataset.
+  const key='cat|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'')+'|'+(APP._suBu||'');
+  if(_kcatCache.key!==key){
+    const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+    // Inclusive, not exclusive: unlike Department/Function (populated on every KPI, so an exact
+    // match narrows correctly), Region is only sparsely tagged — a strict eq filter silently wiped
+    // out every untagged KPI the moment Region was touched, which read as "Region breaks
+    // everything" even though Dept/Func/BU kept working fine. A KPI with no Region set is treated
+    // as belonging to every Region rather than excluded from all of them (same reasoning already
+    // applied to Business Unit's ownership field earlier in this build).
+    if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
+    if(APP._suBu)c.push(`_${F.owningBu}_value eq ${APP._suBu}`);
+    const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},${F.kpi.agg},${F.kpi.layer},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
+    const filterStr=c.join(' and ');
+    // rawList (not L()) so a rejected filter surfaces its real Dataverse message here instead of
+    // being swallowed into a generic toast — same technique that already paid off on Org Linkage.
+    try{
+      _kcatCache.rows=await rawList(T.kpi,'$select='+selStr+(filterStr?'&$filter='+filterStr:'')+'&$orderby='+PRIMARY[T.kpi]);
+      _kcatCache.error=null;
+    }catch(e){ _kcatCache.rows=[]; _kcatCache.error=(e&&e.message)||String(e); }
+    _kcatCache.filterUsed=filterStr||'(none)';
+    _kcatCache.key=key;
+  }
+  const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):'',APP._suBu?buLabel(APP._suBu):''].filter(Boolean).join(' · ');
+  const kpiDebug=`<details style="margin:8px 0"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Diagnostics — KPI query for this scope (open if rows are missing)</summary>
+    <div style="font-size:11.5px;padding:8px 2px;color:${_kcatCache.error?'var(--danger)':'var(--text-secondary)'}">
+      <div><b>$filter sent:</b> <code>${esc(_kcatCache.filterUsed||'(none)')}</code></div>
+      <div style="margin-top:4px"><b>Rows returned:</b> ${_kcatCache.rows?_kcatCache.rows.length:0}</div>
+      ${_kcatCache.error?`<div style="margin-top:4px"><b>Error:</b> ${esc(_kcatCache.error)}</div>`:''}
+    </div></details>`;
+  const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately.</div>
+    ${kpiDebug}
+    <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
+    <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
+  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button><button class="btn primary" onclick="newKpi()">+ KPI</button>`)+body;
+}
+function orgKpiModal(){
+  closeOverlay();
+  const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal">
+    <h2>New Org KPI</h2>
+    <div class="field"><span>Type <b>*</b></span><select id="ok_type" onchange="orgKpiTypeChanged()"><option value="output">Org Output</option><option value="outcome">Org Outcome</option></select></div>
+    <div class="field"><span>Name <b>*</b></span><input id="ok_name" maxlength="200" placeholder="Name"></div>
+    <div class="field" id="ok_region_row"><span>Region</span><select id="ok_region"><option value="">Select...</option>${(CACHE.region||[]).map(r=>`<option value="${recId(r)}" ${APP._suRegion===recId(r)?'selected':''}>${esc(nameOf(T.region,r))}</option>`).join('')}</select></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+      <button class="btn" data-x>Cancel</button>
+      <button class="btn primary" onclick="orgKpiCreate()">Create</button>
+    </div>
+  </div>`;
+  o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
+  document.body.appendChild(o);
+  setTimeout(()=>{const i=document.getElementById('ok_name');if(i)i.focus();},0);
+}
+function orgKpiTypeChanged(){
+  const row=document.getElementById('ok_region_row');
+  if(row)row.style.display=gv('ok_type')==='output'?'block':'none';
+}
+async function orgKpiCreate(){
+  const type=gv('ok_type'),name=gv('ok_name').trim();
+  if(!name){toast('Name required','Enter the Org KPI name',true);return;}
+  const ent=type==='outcome'?T.orgoutcome:T.orgoutput;
+  await ensureOrgLinkMeta();   // populates LOOKUP[T.orgoutput][T.region] from real metadata — 'pm_region' was a guess and wasn't the real field/nav-property name
+  const payload={[PRIMARY[ent]]:name};
+  const regionId=gv('ok_region');
+  if(type==='output'&&regionId){
+    const regionLookup=(LOOKUP[T.orgoutput]||{})[T.region];
+    if(regionLookup) Object.assign(payload,B(T.orgoutput,regionLookup,T.region,regionId));
+    else { toast('Region not saved','Could not find a Region lookup on pm_orgoutput in Dataverse metadata — the Org Output was still created without it',true); }
+  }
+  try{
+    await rawCreate(ent,payload);
+    _orgMasters=null;
+    closeOverlay();
+    toast('Created',type==='outcome'?'Org Outcome added':'Org Output added');
+  }catch(e){toast('Create failed',(e&&e.message)||'',true);}
+}
+function setupKpiTableHtml(){
+  const rows=setupKpiRows();
+  if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Business Unit / Department / Function filters.</span></div>`;
+  const trs=rows.map(k=>{
+    const id=recId(k),kDept=lid(k,F.kpi.dept);
+    const typeOpts=optList(CH.kpiType).map(o=>`<option value="${o.v}" ${k[F.kpi.ktype]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+    const aggOpts=optList(CH.aggRule).map(o=>`<option value="${o.v}" ${k[F.kpi.agg]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+    const layerOpts=optList(CH.kpiLayer).map(o=>`<option value="${o.v}" ${k[F.kpi.layer]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+    const funcOpts=procFuncOpts(kDept,lid(k,F.kpi.func));
+    /* Process lookup: shows the process currently linked to this KPI, list limited to strategy_process
+       records in the SAME Department as the KPI (always keeps the current selection visible even if it
+       no longer matches, matching procOptsFiltered's existing convention). */
+    const procOpts=procOptsFiltered(kDept,'',lid(k,F.kpi.process),false,'');
+    return `<tr>
+      <td><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</td>
+      <td><select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select></td>
+      <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
+      <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
+      <td><select onchange="setupKcSetLookup('${id}','func','${T.func}',this.value)">${funcOpts}</select></td>
+      <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts||'<option value="">No process in this department</option>'}</select></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+}
+async function setupKcSetChoice(id,fieldKey,val){
+  const field=F.kpi[fieldKey];
+  try{
+    await U(T.kpi,id,{[field]:+val});
+    const row=(_kcatCache.rows||[]).find(k=>recId(k)===id);if(row)row[field]=+val;
+    toast('Saved','KPI updated');
+  }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
+  const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();
+}
+async function setupKcSetLookup(id,fieldKey,entity,val){
+  if(!val)return;
+  const field=F.kpi[fieldKey];
+  try{
+    await U(T.kpi,id,B(T.kpi,field,entity,val));
+    const row=(_kcatCache.rows||[]).find(k=>recId(k)===id);if(row)row['_'+field+'_value']=val;
+    toast('Saved','KPI updated');
+  }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
+  const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();
+}
+
+/* -------- Driver Bindings -------- */
+async function viewSetupBindings(){
+  loading();
+  await loadRefsIfNeeded();
+  ensureSetupScope();
+  const key='bind|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
+  if(_bindCache.key!==key){
+    const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+    const [kpis,bindings]=await Promise.all([
+      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.layer}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
+      L(T.driver,{})
+    ]);
+    _bindCache.kpis=kpis;_bindCache.bindings=bindings;_bindCache.key=key;
+  }
+  const body=`<div class="inline-note">Bind Cause → Driver → Effect within this function. These bindings power the KPI Hierarchy view and tell downstream models which KPI affects which.</div>
+    <div class="section-toolbar"><h2>Bindings — ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func))}</h2></div>
+    <div id="setup-bind-body">${setupBindingsHtml()}</div>`;
+  $('#view').innerHTML=pageHead('1 · Setup','Driver Bindings','Cause → Driver → Effect within a function.',`<button class="btn primary" onclick="setupBindAddModal()">+ Add Binding</button>`)+body;
+}
+function setupBindingsHtml(){
+  const kpis=_bindCache.kpis||[];
+  const idSet=new Set(kpis.map(recId));
+  const opt=sel=>kpis.map(k=>{const id=recId(k);return `<option value="${id}" ${id===sel?'selected':''}>${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`;}).join('');
+  const rows=(_bindCache.bindings||[]).filter(b=>idSet.has(lid(b,F.drv.kpi))&&idSet.has(lid(b,F.drv.driver)));
+  const dirOpts=sel=>optList(CH.impactDir).map(o=>`<option value="${o.v}" ${sel===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+  const trs=rows.map(b=>{const id=recId(b);
+    return `<tr>
+      <td><select onchange="setupBindSet('${id}','kpi',this.value)">${opt(lid(b,F.drv.kpi))}</select></td>
+      <td style="text-align:center;color:var(--text-muted);font-size:11.5px">drives →</td>
+      <td><select onchange="setupBindSet('${id}','driver',this.value)">${opt(lid(b,F.drv.driver))}</select></td>
+      <td><select onchange="setupBindSet('${id}','dir',this.value)">${dirOpts(b[F.drv.dir])}</select></td>
+      <td><input type="number" value="${b[F.drv.weight]!=null?b[F.drv.weight]:''}" style="max-width:80px" onchange="setupBindSet('${id}','weight',this.value)"></td>
+      <td><input type="number" value="${b[F.drv.order]!=null?b[F.drv.order]:''}" style="max-width:80px" onchange="setupBindSet('${id}','order',this.value)"></td>
+      <td style="text-align:right"><button class="lnk-del" onclick="setupBindDel('${id}')">remove</button></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th></th><th>Driver / Affects</th><th>Impact</th><th>Weight %</th><th>Order</th><th></th></tr></thead><tbody>${trs||'<tr><td colspan="7" style="padding:14px;color:var(--text-muted)">No bindings yet in this Department + Function.</td></tr>'}</tbody></table></div>`;
+}
+/* "+ Add Binding" opens a popup instead of an always-visible inline form */
+function setupBindAddModal(){
+  const kpis=_bindCache.kpis||[];
+  if(kpis.length<2){toast('Need 2+ KPIs','Add more KPIs to this Department + Function first',true);return;}
+  const opt=kpis.map(k=>`<option value="${recId(k)}">${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`).join('');
+  const dirOpts=optList(CH.impactDir).map(o=>`<option value="${o.v}">${esc(o.l)}</option>`).join('');
+  closeOverlay();
+  const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal">
+    <h2>New Driver Binding</h2>
+    <p>Bind a Cause KPI to the Driver KPI it affects, within ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func))}.</p>
+    <div class="field"><span>KPI <b>*</b></span><select id="sb_kpi"><option value="">Select…</option>${opt}</select></div>
+    <div class="field"><span>Drives / Affects <b>*</b></span><select id="sb_driver"><option value="">Select…</option>${opt}</select></div>
+    <div class="form-grid">
+      <div class="field"><span>Impact</span><select id="sb_dir">${dirOpts}</select></div>
+      <div class="field"><span>Weight % <b>*</b></span><input id="sb_weight" type="number"></div>
+      <div class="field wide"><span>Investigation Order <b>*</b></span><input id="sb_order" type="number"></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+      <button class="btn" data-x>Cancel</button>
+      <button class="btn primary" onclick="setupBindAdd()">Create Binding</button>
+    </div>
+  </div>`;
+  o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
+  document.body.appendChild(o);
+}
+async function setupBindAdd(){
+  const kpi=gv('sb_kpi'),driver=gv('sb_driver');
+  if(!kpi||!driver){toast('KPI and Driver required','',true);return;}
+  if(kpi===driver){toast('Pick two different KPIs','',true);return;}
+  const weight=gv('sb_weight'),order=gv('sb_order');
+  if(weight===''){toast('Weight required','',true);return;}
+  if(order===''){toast('Investigation order required','',true);return;}
+  const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;p[F.drv.order]=+order;
+  Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,kpi),B(T.driver,F.drv.driver,T.kpi,driver));
+  try{ await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); _bindCache.key=null; await viewSetupBindings(); }
+  catch(e){ toast('Save failed',(e&&e.message)||'',true); }
+}
+async function setupBindSet(id,fieldKey,val){
+  const patch={
+    kpi:()=>B(T.driver,F.drv.kpi,T.kpi,val), driver:()=>B(T.driver,F.drv.driver,T.kpi,val),
+    dir:()=>({[F.drv.dir]:+val}), weight:()=>({[F.drv.weight]:val===''?null:+val}), order:()=>({[F.drv.order]:val===''?null:+val})
+  }[fieldKey];
+  try{
+    await U(T.driver,id,patch());
+    const row=(_bindCache.bindings||[]).find(b=>recId(b)===id);
+    if(row){
+      if(fieldKey==='kpi')row['_'+F.drv.kpi+'_value']=val;
+      else if(fieldKey==='driver')row['_'+F.drv.driver+'_value']=val;
+      else if(fieldKey==='dir')row[F.drv.dir]=+val;
+      else row[F.drv[fieldKey]]=val===''?null:+val;
+    }
+    toast('Saved','Binding updated');
+  }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
+  const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();
+}
+function setupBindDel(id){
+  confirmModal('Remove this binding?','This driver relationship will be permanently deleted.','Remove',async()=>{
+    try{ await D(T.driver,id); _bindCache.bindings=(_bindCache.bindings||[]).filter(b=>recId(b)!==id); toast('Removed','Binding deleted'); }
+    catch(e){ toast('Delete failed',(e&&e.message)||'',true); }
+    const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();
+  });
+}
+
+/* -------- Org Linkage --------
+   pm_orgoutput / pm_orgoutcome are the org-level master lists, pm_orgoutputoutcome is a plain
+   Output→Outcome link, pm_outputcontribution / pm_outcomecontribution link a Dept KPI to an Org
+   Output/Outcome with a weight, and pm_orgoutputachievment / pm_orgoutcomeachievment hold org-level
+   achievement records. The two contribution tables use fixed Dataverse lookup names; the rest of
+   the linkage/achievement columns are discovered from live metadata the first time this screen opens. */
+const LOOKUP={};   // LOOKUP[entity][targetEntityLogicalName] = referencing lookup attribute logical name
+const NUMFLD={};   // NUMFLD[entity] = [{name,label}] discovered Decimal/Integer/Money/Double columns
+let _orgLinkMeta=null;   // null=not tried yet, true=ready, false=failed
+const ORG_LINK_KPI_TYPES={
+  output:new Set([620930001,620930003]),   // Output, Sub Output
+  outcome:new Set([620930000,620930002])   // Outcome, Sub Outcome
+};
+const ORG_LINK_FIXED_LOOKUPS={
+  [T.outputcontrib]:{[T.kpi]:'pm_sourcekpi',[T.orgoutput]:'pm_targetoutput',[T.bu]:'pm_businessunit'},
+  [T.outcomecontrib]:{[T.kpi]:'pm_sourcekpi',[T.orgoutcome]:'pm_targetoutcome',[T.bu]:'pm_businessunit'}
+};
+function applyOrgLinkFixedLookups(){
+  Object.keys(ORG_LINK_FIXED_LOOKUPS).forEach(ent=>{
+    LOOKUP[ent]=Object.assign(LOOKUP[ent]||{},ORG_LINK_FIXED_LOOKUPS[ent]);
+  });
+}
+async function ensureOrgLinkMeta(){
+  if(_orgLinkMeta!==null||!HAS)return _orgLinkMeta;
+  const url=clientUrl(); if(!url){_orgLinkMeta=false;return false;}
+  const ents=[T.outputcontrib,T.outcomecontrib,T.orgoutputoutcome,T.orgoutputach,T.orgoutcomeach,T.orgoutput,T.orgoutcome];
+  try{
+    const rfilt=ents.map(e=>`ReferencingEntity eq '${e}'`).join(' or ');
+    const rels=await fetchJson(`${url}/api/data/v9.2/RelationshipDefinitions/Microsoft.Dynamics.CRM.OneToManyRelationshipMetadata?$select=ReferencingEntity,ReferencingAttribute,ReferencingEntityNavigationPropertyName,ReferencedEntity&$filter=${encodeURIComponent(rfilt)}`);
+    const rows=rels.value||[];
+    // two passes so a custom Business-Unit lookup wins over the OOB owningbusinessunit if both exist
+    [false,true].forEach(onlyOwningBu=>{
+      rows.forEach(r=>{
+        if((r.ReferencingAttribute==='owningbusinessunit')!==onlyOwningBu)return;
+        NAVPROP[r.ReferencingEntity]=NAVPROP[r.ReferencingEntity]||{}; NAVPROP[r.ReferencingEntity][r.ReferencingAttribute]=r.ReferencingEntityNavigationPropertyName;
+        LOOKUP[r.ReferencingEntity]=LOOKUP[r.ReferencingEntity]||{};
+        if(!LOOKUP[r.ReferencingEntity][r.ReferencedEntity]) LOOKUP[r.ReferencingEntity][r.ReferencedEntity]=r.ReferencingAttribute;
+      });
+    });
+    applyOrgLinkFixedLookups();
+    await Promise.all(ents.map(async ent=>{
+      // IsCustomAttribute eq true excludes OOB system columns every table carries (Import Sequence
+      // Number, Time Zone Rule Version Number, UTC Conversion Time Zone Code, Version Number, ...) —
+      // only columns a maker actually added to the table should show up as "weight" / target / actual.
+      const af=`IsCustomAttribute eq true and (AttributeType eq 'Decimal' or AttributeType eq 'Integer' or AttributeType eq 'Money' or AttributeType eq 'Double')`;
+      const at=await fetchJson(`${url}/api/data/v9.2/EntityDefinitions(LogicalName='${ent}')/Attributes?$select=LogicalName,AttributeType,DisplayName&$filter=${encodeURIComponent(af)}`);
+      NUMFLD[ent]=(at.value||[]).map(a=>({name:a.LogicalName,label:(a.DisplayName&&a.DisplayName.UserLocalizedLabel&&a.DisplayName.UserLocalizedLabel.Label)||a.LogicalName}));
+    }));
+    _orgLinkMeta=true;
+  }catch(e){ console.error('org linkage metadata',e); _orgLinkMeta=false; }
+  return _orgLinkMeta;
+}
+
+/* Xrm.WebApi.createRecord/updateRecord validate @odata.bind targets against the browser's own
+   locally cached copy of entity/relationship metadata (the ClientBrowserStore/IndexedDB machinery
+   visible in the console on load). For a relationship as new as these pm_ lookups, that cache can
+   be stale, so the SDK silently drops the bind instead of sending it — plain scalar fields (like a
+   weight column) pass through fine since they need no relationship resolution, which is exactly
+   the symptom we hit: weight saves, the two lookups don't. Bypassing Xrm.WebApi for writes on these
+   tables and hitting the Web API directly over fetch() (same technique the metadata discovery above
+   already uses successfully) talks straight to the server instead of through that stale cache. */
+async function rawFetch(method,entity,id,data){
+  if(!clientUrl()) throw new Error('Could not resolve client URL');
+  if(method==='POST'){ const created=await host.create(entity,data); const row={}; if(PID[entity]) row[PID[entity]]=created; return row; }
+  if(method==='PATCH') return host.update(entity,id,data);
+  if(method==='DELETE'){ await host.remove(entity,id); return true; }
+  throw new Error('Unsupported method '+method);
+}
+async function rawCreate(entity,data){ const j=await rawFetch('POST',entity,null,data); return (j&&PID[entity]&&j[PID[entity]])||''; }
+async function rawUpdate(entity,id,data){ return rawFetch('PATCH',entity,id,data); }
+async function rawDelete(entity,id){ return rawFetch('DELETE',entity,id,null); }
+/* Same stale-cache problem hits reads too: Xrm.WebApi.retrieveMultipleRecords silently drops these
+   new lookup columns from a partial $select. A raw GET sidesteps it identically to the writes above. */
+async function rawList(entity,query){
+  if(!clientUrl()) throw new Error('Could not resolve client URL');
+  const q=query||'';
+  const o={};
+  String(q).split('&').forEach(function(part){
+    const i=part.indexOf('='); if(i<0)return;
+    const key=part.slice(0,i), val=decodeURIComponent(part.slice(i+1));
+    if(key==='$select')o.select=val; else if(key==='$filter')o.filter=val; else if(key==='$orderby')o.orderby=val;
+  });
+  return host.list(entity,o);
+}
+
+/* _orgDiag[entity] = {select, error, count} — captured on every list fetch this screen makes, so a
+   Read failure (missing privilege, unpublished customization, wrong entity-set name...) is visible
+   right in the UI instead of only in the browser console (L() itself swallows the real error text). */
+const _orgDiag={};
+async function diagList(ent,selStr){
+  if(!HAS) return {rows:[],error:'not connected to Dataverse'};
+  try{
+    const rows=await rawList(ent, selStr?('$select='+selStr):'');
+    return {rows,error:null};
+  }catch(e){ return {rows:[],error:(e&&e.message)||String(e)}; }
+}
+function lookupValueCol(field){return '_'+field+'_value';}
+function rawSelectCols(ent,attrs,lookups){
+  return Array.from(new Set([PID[ent],PRIMARY[ent]].concat(attrs||[]).concat((lookups||[]).map(lookupValueCol)).filter(Boolean))).join(',');
+}
+
+let _orgMasters=null; // {output:[...],outcome:[...]}
+async function loadOrgMasters(){
+  if(_orgMasters)return _orgMasters;
+  const outSel=rawSelectCols(T.orgoutput,[],[]);
+  const outcSel=rawSelectCols(T.orgoutcome,[],[]);
+  const [o,c]=await Promise.all([
+    diagList(T.orgoutput,outSel),
+    diagList(T.orgoutcome,outcSel)
+  ]);
+  _orgDiag[T.orgoutput]={select:outSel,error:o.error,count:o.rows.length};
+  _orgDiag[T.orgoutcome]={select:outcSel,error:c.error,count:c.rows.length};
+  _orgMasters={output:o.rows,outcome:c.rows};
+  return _orgMasters;
+}
+const orgOutName=id=>{const r=(_orgMasters&&_orgMasters.output||[]).find(x=>recId(x)===id);return r?nameOf(T.orgoutput,r):'(unknown Org Output)';};
+const orgOutcName=id=>{const r=(_orgMasters&&_orgMasters.outcome||[]).find(x=>recId(x)===id);return r?nameOf(T.orgoutcome,r):'(unknown Org Outcome)';};
+const buLabel=id=>{const u=(CACHE.bu||[]).find(x=>recId(x)===id);return u?nameOf(T.bu,u):'—';};
+
+async function loadLinkRows(ent){
+  const numAttrs=(NUMFLD[ent]||[]).map(f=>f.name);
+  const lk=LOOKUP[ent]||{};
+  const lookupAttrs=Object.values(lk).filter(Boolean);
+  const selStr=rawSelectCols(ent,numAttrs,lookupAttrs);
+  if(!selStr){ _orgDiag[ent]={select:'(no columns discovered — see Lookups/Numeric found)',error:null,count:0}; return []; }
+  const {rows,error}=await diagList(ent,selStr);
+  _orgDiag[ent]={select:selStr,error,count:rows.length};
+  return rows;
+}
+
+let _orgLinkCache={key:null,kpiOut:[],kpiOutc:[],outLinks:[],outcLinks:[],orgLinks:[]};
+const LINK_SECTION={outLinks:{id:'ol-output',kind:'output'},outcLinks:{id:'ol-outcome',kind:'outcome'},orgLinks:{id:'ol-org',kind:'org'}};
+/* Existing contribution links are not hidden by Department/Function, because refName(T.kpi,...)
+   reads the global KPI cache. Business Unit is different: when pm_businessunit exists, the table
+   view respects the BU chip so the contribution lists match the selected operating scope. */
+function linkCfg(kind){
+  applyOrgLinkFixedLookups();
+  if(kind==='output') return {
+    ent:T.outputcontrib, cacheKey:'outLinks', arrow:'→',
+    aLookup:(LOOKUP[T.outputcontrib]||{})[T.kpi], bLookup:(LOOKUP[T.outputcontrib]||{})[T.orgoutput],
+    buLookup:(LOOKUP[T.outputcontrib]||{})[T.bu],
+    aHead:'Dept Output KPI', bHead:'Org Output',
+    aName:id=>id?(refName(T.kpi,id)||'(KPI '+id.slice(0,8)+'…)'):'(no KPI on this record)',
+    bName:orgOutName,
+    idSet:new Set((_orgLinkCache.kpiOut||[]).map(recId))
+  };
+  if(kind==='outcome') return {
+    ent:T.outcomecontrib, cacheKey:'outcLinks', arrow:'→',
+    aLookup:(LOOKUP[T.outcomecontrib]||{})[T.kpi], bLookup:(LOOKUP[T.outcomecontrib]||{})[T.orgoutcome],
+    buLookup:(LOOKUP[T.outcomecontrib]||{})[T.bu],
+    aHead:'Dept Outcome KPI', bHead:'Org Outcome',
+    aName:id=>id?(refName(T.kpi,id)||'(KPI '+id.slice(0,8)+'…)'):'(no KPI on this record)',
+    bName:orgOutcName,
+    idSet:new Set((_orgLinkCache.kpiOutc||[]).map(recId))
+  };
+  return {
+    ent:T.orgoutputoutcome, cacheKey:'orgLinks', arrow:'affects →',
+    aLookup:(LOOKUP[T.orgoutputoutcome]||{})[T.orgoutput], bLookup:(LOOKUP[T.orgoutputoutcome]||{})[T.orgoutcome],
+    buLookup:null,
+    aHead:'Org Output', bHead:'Org Outcome',
+    aName:orgOutName, bName:orgOutcName,
+    idSet:null   // this section is never scope-filtered — Org Output/Outcome have no KPI, Department, or Function of their own
+  };
+}
+function linkHead(cfg,numCols){
+  return `<tr><th>${esc(cfg.aHead)}</th><th></th><th>${esc(cfg.bHead)}</th>${cfg.buLookup?'<th>Business Unit</th>':''}${numCols.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('')}</tr>`;
+}
+function linkTableHtml(kind){
+  const cfg=linkCfg(kind);
+  if(!cfg.aLookup||!cfg.bLookup){
+    return `<div class="table-wrap"><table><tbody><tr><td style="padding:14px;color:var(--text-muted)">⚠ Couldn't find both lookups on ${esc(cfg.ent)} in Dataverse metadata (need one to ${esc(cfg.aHead)} and one to ${esc(cfg.bHead)}). Confirm the relationships exist, then reopen this screen.</td></tr></tbody></table></div>`;
+  }
+  const allRows=_orgLinkCache[cfg.cacheKey]||[];
+  let rows=allRows;
+  if(cfg.idSet) rows=rows.filter(r=>cfg.idSet.has(lid(r,cfg.aLookup)));
+  if(APP._suBu&&cfg.buLookup) rows=rows.filter(r=>lid(r,cfg.buLookup)===APP._suBu);
+  const numCols=NUMFLD[cfg.ent]||[];
+  const colspan=3+(cfg.buLookup?1:0)+numCols.length;
+  if(!rows.length){
+    // Distinguish "genuinely no links exist anywhere" from "links exist, just not for this scope"
+    // — the second case reads exactly like data loss if it just says "No links yet", which is
+    // precisely the confusion this screen caused before. Say plainly which one this is.
+    const msg=allRows.length
+      ? `No links match the current Region/Department/Function/Business Unit filters — ${allRows.length} link(s) exist in total. Clear or broaden the filters above to see them.`
+      : 'No links yet.';
+    return `<div class="table-wrap"><table><thead>${linkHead(cfg,numCols)}</thead><tbody><tr><td colspan="${colspan}" style="padding:14px;color:var(--text-muted)">${esc(msg)}</td></tr></tbody></table></div>`;
+  }
+  const trs=rows.map(r=>{
+    const id=recId(r);
+    const numCells=numCols.map(f=>`<td style="text-align:right"><input type="number" value="${r[f.name]!=null?r[f.name]:''}" style="max-width:90px" onchange="linkSetNum('${cfg.ent}','${id}','${f.name}',this.value,'${cfg.cacheKey}')"></td>`).join('');
+    const buCell=cfg.buLookup?`<td>${esc(buLabel(lid(r,cfg.buLookup)))}</td>`:'';
+    return `<tr><td>${esc(cfg.aName(lid(r,cfg.aLookup)))}</td><td style="text-align:center;color:var(--text-muted);font-size:11.5px">${cfg.arrow}</td><td>${esc(cfg.bName(lid(r,cfg.bLookup)))}</td>${buCell}${numCells}</tr>`;
+  }).join('');
+  const countTxt=rows.length===allRows.length?`${rows.length} link(s)`:`${rows.length} of ${allRows.length} link(s) — scope-filtered`;
+  return `<div class="table-wrap"><table><thead>${linkHead(cfg,numCols)}</thead><tbody>${trs}</tbody></table><div class="table-foot">${esc(countTxt)}</div></div>`;
+}
+async function linkSetNum(ent,id,field,val,cacheKey){
+  try{
+    await rawUpdate(ent,id,{[field]:val===''?null:+val});
+    const row=(_orgLinkCache[cacheKey]||[]).find(r=>recId(r)===id); if(row)row[field]=val===''?null:+val;
+    toast('Saved','Link updated');
+  }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
+  const sec=LINK_SECTION[cacheKey]; const el=sec&&document.getElementById(sec.id); if(el)el.innerHTML=linkTableHtml(sec.kind);
+}
+function linkDel(ent,id,cacheKey){
+  confirmModal('Remove this link?','This organization linkage will be permanently deleted.','Remove',async()=>{
+    try{ await rawDelete(ent,id); _orgLinkCache[cacheKey]=(_orgLinkCache[cacheKey]||[]).filter(r=>recId(r)!==id); toast('Removed','Link deleted'); }
+    catch(e){ toast('Delete failed',(e&&e.message)||'',true); }
+    const sec=LINK_SECTION[cacheKey]; const el=sec&&document.getElementById(sec.id); if(el)el.innerHTML=linkTableHtml(sec.kind);
+  });
+}
+function orgLinkAddModal(kind){
+  const cfg=linkCfg(kind);
+  if(!cfg.aLookup||!cfg.bLookup){toast('Missing lookup','Table relationship not found in Dataverse metadata for '+cfg.ent,true);return;}
+  if(kind!=='org' && !(kind==='output'?_orgLinkCache.kpiOut:_orgLinkCache.kpiOutc).length){
+    toast('No '+(kind==='output'?'Output':'Outcome')+' KPI','No matching KPI found for the selected Department and Function — pick a different one in the scope bar above, or add a KPI there first',true); return;
+  }
+  const aOpts = kind==='org'
+    ? (_orgMasters.output||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutput,o))}</option>`).join('')
+    : (kind==='output'?_orgLinkCache.kpiOut:_orgLinkCache.kpiOutc).map(k=>`<option value="${recId(k)}">${esc(nameOf(T.kpi,k))}</option>`).join('');
+  const bOpts = kind==='output'
+    ? (_orgMasters.output||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutput,o))}</option>`).join('')
+    : (_orgMasters.outcome||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutcome,o))}</option>`).join('');
+  const numCols=NUMFLD[cfg.ent]||[];
+  const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${(CACHE.bu||[]).map(u=>`<option value="${recId(u)}" ${APP._suBu===recId(u)?'selected':''}>${esc(nameOf(T.bu,u))}</option>`).join('')}</select></div>`:'';
+  const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}</span><input id="ol_num${i}" type="number"></div>`).join('');
+  closeOverlay();
+  const o=document.createElement('div');o.className='overlay modal-overlay';
+  o.innerHTML=`<div class="modal">
+    <h2>New ${esc(cfg.aHead)} → ${esc(cfg.bHead)} Link</h2>
+    <div class="field"><span>${esc(cfg.aHead)} <b>*</b></span><select id="ol_a"><option value="">Select…</option>${aOpts}</select></div>
+    <div class="field"><span>${esc(cfg.bHead)} <b>*</b></span><select id="ol_b"><option value="">Select…</option>${bOpts}</select></div>
+    ${buField}
+    ${numFields}
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+      <button class="btn" data-x>Cancel</button>
+      <button class="btn primary" onclick="orgLinkAdd('${kind}')">Create Link</button>
+    </div>
+  </div>`;
+  o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
+  document.body.appendChild(o);
+}
+async function orgLinkAdd(kind){
+  const cfg=linkCfg(kind);
+  const aId=gv('ol_a'),bId=gv('ol_b');
+  if(!aId||!bId){toast(cfg.aHead+' and '+cfg.bHead+' required','',true);return;}
+  const aTargetEnt=kind==='org'?T.orgoutput:T.kpi;
+  const bTargetEnt=kind==='output'?T.orgoutput:T.orgoutcome;
+  const p={};
+  Object.assign(p, B(cfg.ent,cfg.aLookup,aTargetEnt,aId), B(cfg.ent,cfg.bLookup,bTargetEnt,bId));
+  if(cfg.buLookup){ const buId=gv('ol_bu'); if(!buId){toast('Business Unit required','',true);return;} Object.assign(p, B(cfg.ent,cfg.buLookup,T.bu,buId)); }
+  (NUMFLD[cfg.ent]||[]).forEach((f,i)=>{ const v=gv('ol_num'+i); if(v!=='')p[f.name]=+v; });
+  try{
+    const newId=await rawCreate(cfg.ent,p);
+    closeOverlay(); toast('Linked','Created '+cfg.ent+' record '+newId);
+    console.log('[Org Linkage] created',cfg.ent,newId,p);
+    _orgLinkCache.key=null; await viewSetupOrgLinkage();
+  }catch(e){ toast('Save failed',(e&&e.message)||'',true); console.error('[Org Linkage] create failed',cfg.ent,p,e); }
+}
+
+/* Read-only "most recent record per Org entity + BU" snapshot from the achievement tables */
+let _achCache={output:null,outcome:null};
+async function loadAchievement(kind){
+  const ent=kind==='output'?T.orgoutputach:T.orgoutcomeach;
+  const targetEnt=kind==='output'?T.orgoutput:T.orgoutcome;
+  const lk=(LOOKUP[ent]||{})[targetEnt];
+  const buLk=(LOOKUP[ent]||{})[T.bu];
+  const numCols=NUMFLD[ent]||[];
+  if(!lk){ _orgDiag[ent]={select:'(no lookup to '+targetEnt+' found)',error:null,count:0}; _achCache[kind]={rows:[],lk,buLk,numCols,ent}; return; }
+  const selStr=rawSelectCols(ent,numCols.map(f=>f.name).concat(['createdon']),[lk].concat(buLk?[buLk]:[]));
+  const {rows,error}=await diagList(ent,selStr+'&$orderby=createdon desc&$top=200');
+  _orgDiag[ent]={select:selStr,error,count:rows.length};
+  const seen=new Set(),latest=[];
+  rows.forEach(r=>{ const k=lid(r,lk)+'|'+(buLk?lid(r,buLk):''); if(seen.has(k))return; seen.add(k); latest.push(r); });
+  _achCache[kind]={rows:latest,lk,buLk,numCols,ent};
+}
+function achievementBlock(kind){
+  const c=_achCache[kind]; if(!c)return '';
+  const title=kind==='output'?'Org Output achievement — most recent record per Business Unit':'Org Outcome achievement — most recent record per Business Unit';
+  const headLabel=kind==='output'?'Org Output':'Org Outcome';
+  if(!c.lk) return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><tbody><tr><td style="padding:14px;color:var(--text-muted)">⚠ Couldn't find a lookup from ${esc(c.ent)} to ${esc(headLabel)} in Dataverse metadata.</td></tr></tbody></table></div>`;
+  const nameFn=kind==='output'?orgOutName:orgOutcName;
+  const numHeads=c.numCols.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('');
+  if(!c.rows.length) return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><thead><tr><th>${esc(headLabel)}</th>${c.buLk?'<th>Business Unit</th>':''}${numHeads}</tr></thead><tbody><tr><td colspan="${1+(c.buLk?1:0)+c.numCols.length}" style="padding:14px;color:var(--text-muted)">No achievement records yet.</td></tr></tbody></table></div>`;
+  const trs=c.rows.map(r=>{
+    const numCells=c.numCols.map(f=>`<td class="mono" style="text-align:right">${r[f.name]!=null?esc(String(r[f.name])):'—'}</td>`).join('');
+    return `<tr><td>${esc(nameFn(lid(r,c.lk)))}</td>${c.buLk?`<td>${esc(buLabel(lid(r,c.buLk)))}</td>`:''}${numCells}</tr>`;
+  }).join('');
+  return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><thead><tr><th>${esc(headLabel)}</th>${c.buLk?'<th>Business Unit</th>':''}${numHeads}</tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${c.rows.length} record(s) · read-only</div></div>`;
+}
+
+/* Open this if links you know exist in Dataverse aren't showing up, or a save doesn't seem to stick —
+   it shows exactly what got discovered/fetched, including the real Dataverse error text (missing
+   privilege, unpublished customization, wrong entity-set name...) that toast() alone would truncate. */
+function orgLinkDebugPanel(){
+  const ents=[T.kpi,T.orgoutput,T.orgoutcome,T.outputcontrib,T.outcomecontrib,T.orgoutputoutcome,T.orgoutputach,T.orgoutcomeach];
+  const rows=ents.map(ent=>{
+    const d=_orgDiag[ent]||{select:'(not fetched yet)',error:null,count:null};
+    const lk=LOOKUP[ent]||{};
+    const lkTxt=Object.keys(lk).length?Object.entries(lk).map(([t,a])=>`${t} → ${a}`).join('; '):'(none found)';
+    const numTxt=(NUMFLD[ent]||[]).map(f=>`${f.name} "${f.label}"`).join(', ')||'(none)';
+    return `<tr><td class="mono" style="font-size:11px">${esc(ent)}</td><td class="mono" style="font-size:11px">${esc(SET[ent]||'?')}</td><td class="mono" style="font-size:11px">${esc(PRIMARY[ent]||'?')}</td>
+      <td style="font-size:11px">${esc(lkTxt)}</td><td style="font-size:11px">${esc(numTxt)}</td>
+      <td style="text-align:right">${d.count==null?'—':d.count}</td>
+      <td style="font-size:11px;color:${d.error?'var(--danger)':'var(--text-muted)'}">${esc(d.error||'ok')}</td></tr>`;
+  }).join('');
+  // Raw first row per contribution/link table, exactly as Dataverse returned it — the fastest way
+  // to see whether a lookup's real property key (e.g. "_pm_kpi_value") matches what LOOKUP[] picked.
+  const sampleRow=(label,arr)=>{
+    const r=(arr||[])[0];
+    return `<div style="margin-top:10px"><div style="font-size:11px;color:var(--text-muted);margin-bottom:3px">${esc(label)} — first raw row${r?'':' (no rows fetched)'}</div>${r?`<pre style="font-size:11px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:10px;overflow:auto;max-height:220px">${esc(JSON.stringify(r,null,2))}</pre>`:''}</div>`;
+  };
+  return `<details style="margin-top:22px">
+    <summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Diagnostics — what this screen discovered &amp; fetched from Dataverse (open this if links don't show up)</summary>
+    <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Table</th><th>Entity set</th><th>Primary name</th><th>Lookups found</th><th>Numeric columns found</th><th style="text-align:right">Rows fetched</th><th>Last error</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="font-size:11px;color:var(--text-muted);margin-top:6px">Current scope — Department: ${esc(deptNameOf(APP.ctx.dept)||'—')} · Function: ${esc(refName(T.func,APP.ctx.func)||'—')} · Business Unit filter: ${esc(APP._suBu?buLabel(APP._suBu):'All')}. Output/Outcome KPI rows found in this scope: ${_orgLinkCache.kpiOut.length} / ${_orgLinkCache.kpiOutc.length}.</div>
+    ${sampleRow('pm_outputcontribution',_orgLinkCache.outLinks)}
+    ${sampleRow('pm_outcomecontribution',_orgLinkCache.outcLinks)}
+    ${sampleRow('pm_orgoutputoutcome',_orgLinkCache.orgLinks)}
+  </details>`;
+}
+
+async function viewSetupOrgLinkage(){
+  loading();
+  if(!HAS){ $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+notConnected(); return; }
+  // Anything below can throw on a live tenant we haven't seen (unexpected metadata shape, a null
+  // lookup value we didn't guard, etc.) — without this catch, an uncaught error here leaves $('#view')
+  // stuck on the loading() placeholder forever instead of ever reaching the innerHTML write below.
+  try{
+    await loadRefsIfNeeded();
+    ensureSetupScope();
+    const ok=await ensureOrgLinkMeta();
+    if(!ok){
+      $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+
+        `<div class="empty" style="padding:60px 20px">⚠<strong>Couldn't read the Org Linkage schema</strong><span>Metadata lookup for pm_outputcontribution / pm_outcomecontribution / pm_orgoutputoutcome failed — confirm these tables exist and this app's user has read access, then reopen this screen.</span></div>`;
+      return;
+    }
+    await loadOrgMasters();
+    // Region + Department + Function all come from the KPI's own fields (strategy_region /
+    // strategy_department / strategy_function) — the same convention the KPI Catalogue screen
+    // already uses for its Region filter. Business Unit deliberately does NOT narrow which KPIs
+    // qualify: owningbusinessunit is Dataverse's record-OWNERSHIP field (who created it), not a
+    // "this KPI belongs to BU X" tag, so filtering by it would exclude real KPIs whenever a BU is
+    // selected. BU instead filters the LINK rows themselves, via each link's own pm_businessunit
+    // field (a real, deliberate "this weight applies to BU X" column) — see cfg.buLookup below.
+    const key='org|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'');
+    const tasks=[];
+    if(_orgLinkCache.key!==key){
+      // Region is inclusive of untagged KPIs (a KPI with no Region set counts as matching every
+      // Region), not exclusive — see the matching comment in viewSetupKpis for why.
+      const c=[]; if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`); if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`); if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
+      tasks.push(L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.regionLk}_value`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}).then(kpis=>{
+        _orgLinkCache.kpiOut=kpis.filter(k=>ORG_LINK_KPI_TYPES.output.has(k[F.kpi.ktype]));
+        _orgLinkCache.kpiOutc=kpis.filter(k=>ORG_LINK_KPI_TYPES.outcome.has(k[F.kpi.ktype]));
+        _orgDiag[T.kpi]={select:`${PRIMARY[T.kpi]},${F.kpi.ktype} (filter: ${c.join(' and ')||'none'})`,error:null,count:kpis.length};
+      }));
+      tasks.push(loadLinkRows(T.outputcontrib).then(r=>_orgLinkCache.outLinks=r));
+      tasks.push(loadLinkRows(T.outcomecontrib).then(r=>_orgLinkCache.outcLinks=r));
+      tasks.push(loadLinkRows(T.orgoutputoutcome).then(r=>_orgLinkCache.orgLinks=r));
+      _orgLinkCache.key=key;
+    }
+    if(!_achCache.output) tasks.push(loadAchievement('output'));
+    if(!_achCache.outcome) tasks.push(loadAchievement('outcome'));
+    if(tasks.length) await Promise.all(tasks);
+    const scopeTxt=[deptNameOf(APP.ctx.dept),refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):'',APP._suBu?buLabel(APP._suBu):''].filter(Boolean).join(' · ');
+    const body=`<div class="inline-note">Output/Outcome KPI sections below are scoped to the Region, Department, Function and Business Unit selected above — same as the KPI Catalogue. A KPI qualifies by its own Region/Department/Function; a link additionally needs to match the Business Unit on the link itself (not who owns the record). Org Output → Org Outcome is a plain link, never scope-filtered.</div>
+
+<div class="section-toolbar"><h2>Output KPI → Org Output <span style="font-size:11px;font-weight:400;color:var(--text-muted)">— scoped to ${esc(scopeTxt||'all')}</span></h2><button class="btn primary sm" onclick="orgLinkAddModal('output')">+ Link</button></div>
+<div id="ol-output">${linkTableHtml('output')}</div>
+
+<div class="section-toolbar" style="margin-top:22px"><h2>Outcome KPI → Org Outcome <span style="font-size:11px;font-weight:400;color:var(--text-muted)">— scoped to ${esc(scopeTxt||'all')}</span></h2><button class="btn primary sm" onclick="orgLinkAddModal('outcome')">+ Link</button></div>
+<div id="ol-outcome">${linkTableHtml('outcome')}</div>
+
+<div class="section-toolbar" style="margin-top:22px"><h2>Org Output → Org Outcome — linkage only, not filtered</h2><button class="btn primary sm" onclick="orgLinkAddModal('org')">+ Link</button></div>
+<div id="ol-org">${linkTableHtml('org')}</div>
+
+${achievementBlock('output')}
+${achievementBlock('outcome')}
+
+${orgLinkDebugPanel()}`;
+    $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+body;
+  }catch(e){
+    console.error('[Org Linkage] failed to render',e);
+    $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+
+      `<div class="empty" style="padding:60px 20px">⚠<strong>Org Linkage failed to load</strong><span>${esc((e&&e.message)||String(e))}<br>Full error is in the browser console (F12) under "[Org Linkage] failed to render". Navigate away and back to retry.</span></div>`;
+  }
+}
+/* First visit before boot's loadRefs() resolves (rare — boot() already awaits it) */
+async function loadRefsIfNeeded(){ if(!(CACHE.dept||[]).length && HAS) await loadRefs(); }
+
+/* ============================================================================
+   ROUTER + BOOT
+   ============================================================================ */
+const ROUTES=[
+  [/^#\/setup\/kpis$/,()=>{shellFor('setupKpis');viewSetupKpis();}],
+  [/^#\/setup\/bindings$/,()=>{shellFor('setupBind');viewSetupBindings();}],
+  [/^#\/setup\/orglinkage$/,()=>{shellFor('setupLinks');viewSetupOrgLinkage();}],
+  [/^#\/processes\/(.+)$/,m=>{shellFor('processes');viewProcess(m[1]);}],
+  [/^#\/processes$/,()=>{shellFor('processes');viewProcesses();}],
+  [/^#\/kpis\/hierarchy$/,()=>{APP._kview='hierarchy';shellFor('kpis');viewKpis();}],
+  [/^#\/kpis\/(.+)$/,m=>{shellFor('kpis');viewKpi(m[1]);}],
+  [/^#\/kpis$/,()=>{shellFor('kpis');viewKpis();}],
+  [/^#\/entities$/,()=>{shellFor('entities');viewEntities();}],
+  [/^#\/org$/,()=>{shellFor('org');viewOrg();}],
+  [/^#\/jd$/,()=>{shellFor('jd');viewJd();}],
+  [/^#\/cr$/,()=>{shellFor('cr');viewCr();}]
+];
+let _activeNav='';
+function shellFor(active){ if(!HAS){root().innerHTML=shell(active);$('#view').innerHTML=notConnected();_activeNav='__nc';return false;} if(_activeNav!==active||!$('#view')){_activeNav=active;root().innerHTML=shell(active);} return true; }
+function render(){ if(!HAS){ root().innerHTML=shell(_activeNav&&_activeNav!=='__nc'?_activeNav:'setupKpis'); const v=$('#view'); if(v)v.innerHTML=notConnected(); return; } const h=location.hash||'#/setup/kpis'; for(const [re,fn] of ROUTES){const mm=h.match(re);if(mm){fn(mm);return;}} go('#/setup/kpis'); }
+window.addEventListener('hashchange',render);
+_dispose.push(function(){window.removeEventListener('hashchange',render);});
+async function viewSnapshot(sid){
+  const sn=await G(T.snapshot,sid);if(!sn){toast('Not found','',true);return;}
+  const pretty=j=>{try{return esc(JSON.stringify(JSON.parse(j||'[]'),null,2));}catch(e){return esc(j||'(empty)');}};
+  drawer('Snapshot — '+esc(fv(sn,F.snap.type)||''),'Immutable capture of the process at this redesign step.',
+    `<h4 style="margin:4px 0 6px">Activities</h4><pre class="snap-json">${pretty(sn[F.snap.acts])}</pre>
+     <h4 style="margin:14px 0 6px">KPIs</h4><pre class="snap-json">${pretty(sn[F.snap.kpis])}</pre>
+     <h4 style="margin:14px 0 6px">Roles</h4><pre class="snap-json">${pretty(sn[F.snap.roles])}</pre>`, true);
+}
+/* Live refresh: pick up other users' changes without a manual reload (skips while a drawer is open or a field is focused) */
+function liveRefresh(){
+  if(!HAS||document.hidden)return;
+  if(document.querySelector('.overlay'))return;
+  const ae=document.activeElement;if(ae&&/^(INPUT|TEXTAREA)$/.test(ae.tagName))return;
+  const y=window.scrollY||0;
+  bustListCaches();_kpiCache.key=null;_procCache.key=null;
+  render();
+  setTimeout(function(){try{window.scrollTo(0,y);}catch(e){}},150);
+}
+let _liveTimer=null;
+function startLive(){
+  // no periodic polling — refresh only when the user returns to the app (silent); every action already re-renders
+  const onVis=function(){if(!document.hidden)liveRefresh();};
+  document.addEventListener('visibilitychange',onVis);
+  window.addEventListener('focus',liveRefresh);
+  _dispose.push(function(){document.removeEventListener('visibilitychange',onVis);window.removeEventListener('focus',liveRefresh);});
+}
+
+function loadUser(){ try{const g=host.user();APP.user=g.userName;APP.userId=String(g.userId||'').replace(/[{}]/g,'');}catch(e){APP.user='';} }
+
+/* parent model-driven nav override (hide PowerApps sitemap/command bar, full-width, keep scroll) */
+function installParentModelDrivenNavHide(){
+  var STYLE_ID='comp-hide-md-sitemap-nav';
+  var CSS='\n/* hide model-driven left nav (sitemap) in parent shell */\n'+
+    '[data-fast-block-root="sitemap"],\n[data-id="navbar-container"],\nbutton[data-lp-id="sitemap-launcher"],\n#siteMapPanelBodyDiv {\n'+
+    '  display:none !important;visibility:hidden !important;width:0 !important;max-width:0 !important;min-width:0 !important;overflow:hidden !important;margin:0 !important;padding:0 !important;border:none !important;pointer-events:none !important;\n}\n'+
+    'div.flexbox:has(> [data-id="navbar-container"]) {\n  flex:0 0 0 !important;flex-basis:0 !important;width:0 !important;min-width:0 !important;max-width:0 !important;overflow:hidden !important;margin:0 !important;padding:0 !important;border:none !important;\n}\n'+
+    '#mainContent {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:100% !important;align-self:stretch !important;\n}\n'+
+    '#panels {\n  flex:1 1 auto !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:100% !important;\n}\n'+
+    '#mainContent [role="main"] {\n  flex:1 1 auto !important;min-width:0 !important;min-height:0 !important;width:100% !important;\n}\n'+
+    'div.webkitScroll.flexbox {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:none !important;display:flex !important;flex-direction:column !important;\n}\n'+
+    '[data-lp-id^="MscrmControls.WebResource"] {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;width:100% !important;max-width:none !important;\n}\n'+
+    'iframe[id^="FullPageWebResource"] {\n  flex:1 1 auto !important;flex-grow:1 !important;width:100% !important;min-width:0 !important;min-height:0 !important;height:100% !important;border:0 !important;\n}\n';
+  function ensure(){try{if(window.parent===window)return;var doc=window.parent.document;var st=doc.getElementById(STYLE_ID);if(!st){st=doc.createElement('style');st.id=STYLE_ID;(doc.head||doc.documentElement).appendChild(st);}st.textContent=CSS;}catch(e){}}
+  function collapseNavRail(){try{if(window.parent===window)return;var doc=window.parent.document;var nav=doc.querySelector('[data-id="navbar-container"]');if(!nav)return;var node=nav.parentElement;for(var i=0;i<10&&node;i++){if(node.nodeType===1&&node.classList&&node.classList.contains('flexbox')){['flex','flex-basis','width','min-width','max-width'].forEach(function(p){node.style.setProperty(p,p==='flex'?'0 0 0px':'0','important');});node.style.setProperty('overflow','hidden','important');break;}node=node.parentElement;}}catch(e){}}
+  var tm=null;function sched(){if(tm)clearTimeout(tm);tm=setTimeout(function(){tm=null;collapseNavRail();},150);}
+  ensure();collapseNavRail();
+  try{if(window.parent!==window){var doc=window.parent.document;if(doc.head)new MutationObserver(ensure).observe(doc.head,{childList:true});if(doc.body)new MutationObserver(sched).observe(doc.body,{childList:true,subtree:true});}}catch(e){}
+}
+
+async function boot(){
+  installParentModelDrivenNavHide();
+  try{
+    await Promise.race([
+      host.connect(),
+      new Promise(function(_resolve, reject){ setTimeout(function(){ reject(new Error('host timeout')); }, 8000); })
+    ]);
+    HAS=true;
+  }catch(e){ HAS=false; }
+  if(_disposed)return;
+  const tag=document.getElementById('env-tag'); if(tag)tag.textContent=HAS?'Live · Dataverse':'Not connected — open in the Power Apps player';
+  if(HAS){ loadUser(); try{ await metaBootstrap(); }catch(e){ console.error('metaBootstrap',e); toast('Schema lookup failed',(e&&e.message)||'metadata',true); } try{await loadRefs();}catch(e){} }
+  if(_disposed)return;
+  if(!location.hash)location.hash='#/setup/kpis';
+  render();
+  initSelectSearch();
+  startLive();
+}
+  function publishPulseGlobals(){
+    const bind = (name, value) => { if (typeof value === 'function') window[name] = value; };
+    try{bind("resolveXrm", resolveXrm);}catch(e){}
+    try{bind("PRIMARY_ID", PRIMARY_ID);}catch(e){}
+    try{bind("gid", gid);}catch(e){}
+    try{bind("recId", recId);}catch(e){}
+    try{bind("qstr", qstr);}catch(e){}
+    try{bind("L", L);}catch(e){}
+    try{bind("G", G);}catch(e){}
+    try{bind("C", C);}catch(e){}
+    try{bind("U", U);}catch(e){}
+    try{bind("D", D);}catch(e){}
+    try{bind("B", B);}catch(e){}
+    try{bind("clientUrl", clientUrl);}catch(e){}
+    try{bind("fetchJson", fetchJson);}catch(e){}
+    try{bind("metaBootstrap", metaBootstrap);}catch(e){}
+    try{bind("isGroupRegion", isGroupRegion);}catch(e){}
+    try{bind("ensureBuForRegion", ensureBuForRegion);}catch(e){}
+    try{bind("loadRefs", loadRefs);}catch(e){}
+    try{bind("bustListCaches", bustListCaches);}catch(e){}
+    try{bind("procOptsFiltered", procOptsFiltered);}catch(e){}
+    try{bind("mainProcOpts", mainProcOpts);}catch(e){}
+    try{bind("searchableSelect", searchableSelect);}catch(e){}
+    try{bind("ssFilter", ssFilter);}catch(e){}
+    try{bind("ssPick", ssPick);}catch(e){}
+    try{bind("ssHide", ssHide);}catch(e){}
+    try{bind("cmbPortal", cmbPortal);}catch(e){}
+    try{bind("cmbSync", cmbSync);}catch(e){}
+    try{bind("cmbHide", cmbHide);}catch(e){}
+    try{bind("cmbHighlight", cmbHighlight);}catch(e){}
+    try{bind("cmbDraw", cmbDraw);}catch(e){}
+    try{bind("buildCombo", buildCombo);}catch(e){}
+    try{bind("enhanceSelects", enhanceSelects);}catch(e){}
+    try{bind("queueEnhance", queueEnhance);}catch(e){}
+    try{bind("initSelectSearch", initSelectSearch);}catch(e){}
+    try{bind("cacheKey", cacheKey);}catch(e){}
+    try{bind("toast", toast);}catch(e){}
+    try{bind("once", once);}catch(e){}
+    try{bind("csvCell", csvCell);}catch(e){}
+    try{bind("toCsv", toCsv);}catch(e){}
+    try{bind("parseCsv", parseCsv);}catch(e){}
+    try{bind("downloadFile", downloadFile);}catch(e){}
+    try{bind("chVal", chVal);}catch(e){}
+    try{bind("resolveRef", resolveRef);}catch(e){}
+    try{bind("crc32", crc32);}catch(e){}
+    try{bind("xmlEsc", xmlEsc);}catch(e){}
+    try{bind("colLetter", colLetter);}catch(e){}
+    try{bind("cellXml", cellXml);}catch(e){}
+    try{bind("sheetXml", sheetXml);}catch(e){}
+    try{bind("xlsxWrite", xlsxWrite);}catch(e){}
+    try{bind("zipStored", zipStored);}catch(e){}
+    try{bind("inflateRaw", inflateRaw);}catch(e){}
+    try{bind("_r16", _r16);}catch(e){}
+    try{bind("_r32", _r32);}catch(e){}
+    try{bind("parseZip", parseZip);}catch(e){}
+    try{bind("xlsxRead", xlsxRead);}catch(e){}
+    try{bind("colIdx", colIdx);}catch(e){}
+    try{bind("parseSheet", parseSheet);}catch(e){}
+    try{bind("downloadBytes", downloadBytes);}catch(e){}
+    try{bind("KCOLS", KCOLS);}catch(e){}
+    try{bind("exportKpis", exportKpis);}catch(e){}
+    try{bind("triggerKpiImport", triggerKpiImport);}catch(e){}
+    try{bind("importProgressModal", importProgressModal);}catch(e){}
+    try{bind("updateImportProgress", updateImportProgress);}catch(e){}
+    try{bind("finishImportProgress", finishImportProgress);}catch(e){}
+    try{bind("importKpis", importKpis);}catch(e){}
+    try{bind("closeOverlay", closeOverlay);}catch(e){}
+    try{bind("confirmModal", confirmModal);}catch(e){}
+    try{bind("drawer", drawer);}catch(e){}
+    try{bind("selOpts", selOpts);}catch(e){}
+    try{bind("refOpts", refOpts);}catch(e){}
+    try{bind("kpiDriverOpts", kpiDriverOpts);}catch(e){}
+    try{bind("statusBadge", statusBadge);}catch(e){}
+    try{bind("pageHead", pageHead);}catch(e){}
+    try{bind("notConnected", notConnected);}catch(e){}
+    try{bind("shell", shell);}catch(e){}
+    try{bind("setCtx", setCtx);}catch(e){}
+    try{bind("ctxFilter", ctxFilter);}catch(e){}
+    try{bind("viewProcesses", viewProcesses);}catch(e){}
+    try{bind("procTableHtml", procTableHtml);}catch(e){}
+    try{bind("procRender", procRender);}catch(e){}
+    try{bind("procSearch", procSearch);}catch(e){}
+    try{bind("toggleSub", toggleSub);}catch(e){}
+    try{bind("processDrawer", processDrawer);}catch(e){}
+    try{bind("refreshProcParent", refreshProcParent);}catch(e){}
+    try{bind("procFuncOpts", procFuncOpts);}catch(e){}
+    try{bind("refreshProcFunc", refreshProcFunc);}catch(e){}
+    try{bind("isn", isn);}catch(e){}
+    try{bind("saveProcess", saveProcess);}catch(e){}
+    try{bind("already", already);}catch(e){}
+    try{bind("viewProcess", viewProcess);}catch(e){}
+    try{bind("renderStream", renderStream);}catch(e){}
+    try{bind("buildSnapshotJson", buildSnapshotJson);}catch(e){}
+    try{bind("writeSnapshot", writeSnapshot);}catch(e){}
+    try{bind("startRedesign", startRedesign);}catch(e){}
+    try{bind("submitRedesign", submitRedesign);}catch(e){}
+    try{bind("approveRedesign", approveRedesign);}catch(e){}
+    try{bind("activityDrawer", activityDrawer);}catch(e){}
+    try{bind("saveActivity", saveActivity);}catch(e){}
+    try{bind("relatedDrawer", relatedDrawer);}catch(e){}
+    try{bind("saveRelated", saveRelated);}catch(e){}
+    try{bind("delRelatedEntity", delRelatedEntity);}catch(e){}
+    try{bind("viewEntities", viewEntities);}catch(e){}
+    try{bind("entTableHtml", entTableHtml);}catch(e){}
+    try{bind("entSearch", entSearch);}catch(e){}
+    try{bind("entityDrawer", entityDrawer);}catch(e){}
+    try{bind("saveEntity", saveEntity);}catch(e){}
+    try{bind("delEntity", delEntity);}catch(e){}
+    try{bind("addWorkflowDrawer", addWorkflowDrawer);}catch(e){}
+    try{bind("saveWorkflowLink", saveWorkflowLink);}catch(e){}
+    try{bind("unlinkWorkflow", unlinkWorkflow);}catch(e){}
+    try{bind("editWorkflow", editWorkflow);}catch(e){}
+    try{bind("saveWorkflow", saveWorkflow);}catch(e){}
+    try{bind("uploadWorkflowFile", uploadWorkflowFile);}catch(e){}
+    try{bind("downloadWorkflowFile", downloadWorkflowFile);}catch(e){}
+    try{bind("pcrDrawer", pcrDrawer);}catch(e){}
+    try{bind("savePcr", savePcr);}catch(e){}
+    try{bind("pcrDecision", pcrDecision);}catch(e){}
+    try{bind("doPcrReject", doPcrReject);}catch(e){}
+    try{bind("viewKpis", viewKpis);}catch(e){}
+    try{bind("kpiTableHtml", kpiTableHtml);}catch(e){}
+    try{bind("kpiTreeCmp", kpiTreeCmp);}catch(e){}
+    try{bind("kpiTreeHtml", kpiTreeHtml);}catch(e){}
+    try{bind("kpiTreeNodeHtml", kpiTreeNodeHtml);}catch(e){}
+    try{bind("toggleKpiTreeCollapse", toggleKpiTreeCollapse);}catch(e){}
+    try{bind("collapseAllKpiTree", collapseAllKpiTree);}catch(e){}
+    try{bind("expandAllKpiTree", expandAllKpiTree);}catch(e){}
+    try{bind("kpiSearch", kpiSearch);}catch(e){}
+    try{bind("markAllPendingBi", markAllPendingBi);}catch(e){}
+    try{bind("biMarkModal", biMarkModal);}catch(e){}
+    try{bind("viewKpiHierarchy", viewKpiHierarchy);}catch(e){}
+    try{bind("hierNodeClick", hierNodeClick);}catch(e){}
+    try{bind("hierNodeDblClick", hierNodeDblClick);}catch(e){}
+    try{bind("toggleHierFocus", toggleHierFocus);}catch(e){}
+    try{bind("clearHierFocusIfBackground", clearHierFocusIfBackground);}catch(e){}
+    try{bind("applyHierFocusStyles", applyHierFocusStyles);}catch(e){}
+    try{bind("hierPan", hierPan);}catch(e){}
+    try{bind("hierPanReset", hierPanReset);}catch(e){}
+    try{bind("hierDragStart", hierDragStart);}catch(e){}
+    try{bind("viewKpi", viewKpi);}catch(e){}
+    try{bind("submitKpi", submitKpi);}catch(e){}
+    try{bind("biReview", biReview);}catch(e){}
+    try{bind("biCollect", biCollect);}catch(e){}
+    try{bind("biApprove", biApprove);}catch(e){}
+    try{bind("biReject", biReject);}catch(e){}
+    try{bind("doKpiReject", doKpiReject);}catch(e){}
+    try{bind("newKpi", newKpi);}catch(e){}
+    try{bind("editKpi", editKpi);}catch(e){}
+    try{bind("fieldSel", fieldSel);}catch(e){}
+    try{bind("kpiBuilder", kpiBuilder);}catch(e){}
+    try{bind("relatedSection", relatedSection);}catch(e){}
+    try{bind("delRelated", delRelated);}catch(e){}
+    try{bind("addPath", addPath);}catch(e){}
+    try{bind("addRule", addRule);}catch(e){}
+    try{bind("addDriver", addDriver);}catch(e){}
+    try{bind("addCross", addCross);}catch(e){}
+    try{bind("required", required);}catch(e){}
+    try{bind("collectKpi", collectKpi);}catch(e){}
+    try{bind("rebuildKpi", rebuildKpi);}catch(e){}
+    try{bind("gotoReqTab", gotoReqTab);}catch(e){}
+    try{bind("saveKpi", saveKpi);}catch(e){}
+    try{bind("viewOrg", viewOrg);}catch(e){}
+    try{bind("viewJd", viewJd);}catch(e){}
+    try{bind("jdTableHtml", jdTableHtml);}catch(e){}
+    try{bind("jdSearch", jdSearch);}catch(e){}
+    try{bind("viewCr", viewCr);}catch(e){}
+    try{bind("ensureSetupScope", ensureSetupScope);}catch(e){}
+    try{bind("setSuRegion", setSuRegion);}catch(e){}
+    try{bind("setSuBu", setSuBu);}catch(e){}
+    try{bind("setupKpiRows", setupKpiRows);}catch(e){}
+    try{bind("viewSetupKpis", viewSetupKpis);}catch(e){}
+    try{bind("orgKpiModal", orgKpiModal);}catch(e){}
+    try{bind("orgKpiTypeChanged", orgKpiTypeChanged);}catch(e){}
+    try{bind("orgKpiCreate", orgKpiCreate);}catch(e){}
+    try{bind("setupKpiTableHtml", setupKpiTableHtml);}catch(e){}
+    try{bind("setupKcSetChoice", setupKcSetChoice);}catch(e){}
+    try{bind("setupKcSetLookup", setupKcSetLookup);}catch(e){}
+    try{bind("viewSetupBindings", viewSetupBindings);}catch(e){}
+    try{bind("setupBindingsHtml", setupBindingsHtml);}catch(e){}
+    try{bind("setupBindAddModal", setupBindAddModal);}catch(e){}
+    try{bind("setupBindAdd", setupBindAdd);}catch(e){}
+    try{bind("setupBindSet", setupBindSet);}catch(e){}
+    try{bind("setupBindDel", setupBindDel);}catch(e){}
+    try{bind("applyOrgLinkFixedLookups", applyOrgLinkFixedLookups);}catch(e){}
+    try{bind("ensureOrgLinkMeta", ensureOrgLinkMeta);}catch(e){}
+    try{bind("rawFetch", rawFetch);}catch(e){}
+    try{bind("rawCreate", rawCreate);}catch(e){}
+    try{bind("rawUpdate", rawUpdate);}catch(e){}
+    try{bind("rawDelete", rawDelete);}catch(e){}
+    try{bind("rawList", rawList);}catch(e){}
+    try{bind("diagList", diagList);}catch(e){}
+    try{bind("lookupValueCol", lookupValueCol);}catch(e){}
+    try{bind("rawSelectCols", rawSelectCols);}catch(e){}
+    try{bind("loadOrgMasters", loadOrgMasters);}catch(e){}
+    try{bind("loadLinkRows", loadLinkRows);}catch(e){}
+    try{bind("linkCfg", linkCfg);}catch(e){}
+    try{bind("linkHead", linkHead);}catch(e){}
+    try{bind("linkTableHtml", linkTableHtml);}catch(e){}
+    try{bind("linkSetNum", linkSetNum);}catch(e){}
+    try{bind("linkDel", linkDel);}catch(e){}
+    try{bind("orgLinkAddModal", orgLinkAddModal);}catch(e){}
+    try{bind("orgLinkAdd", orgLinkAdd);}catch(e){}
+    try{bind("loadAchievement", loadAchievement);}catch(e){}
+    try{bind("achievementBlock", achievementBlock);}catch(e){}
+    try{bind("orgLinkDebugPanel", orgLinkDebugPanel);}catch(e){}
+    try{bind("viewSetupOrgLinkage", viewSetupOrgLinkage);}catch(e){}
+    try{bind("loadRefsIfNeeded", loadRefsIfNeeded);}catch(e){}
+    try{bind("shellFor", shellFor);}catch(e){}
+    try{bind("render", render);}catch(e){}
+    try{bind("viewSnapshot", viewSnapshot);}catch(e){}
+    try{bind("liveRefresh", liveRefresh);}catch(e){}
+    try{bind("startLive", startLive);}catch(e){}
+    try{bind("loadUser", loadUser);}catch(e){}
+    try{bind("installParentModelDrivenNavHide", installParentModelDrivenNavHide);}catch(e){}
+    try{bind("ensure", ensure);}catch(e){}
+    try{bind("collapseNavRail", collapseNavRail);}catch(e){}
+    try{bind("sched", sched);}catch(e){}
+    try{bind("boot", boot);}catch(e){}
+    try{bind("idOf", idOf);}catch(e){}
+    try{bind("m", m);}catch(e){}
+    try{bind("optList", optList);}catch(e){}
+    try{bind("fv", fv);}catch(e){}
+    try{bind("lid", lid);}catch(e){}
+    try{bind("lnm", lnm);}catch(e){}
+    try{bind("nameOf", nameOf);}catch(e){}
+    try{bind("deptNameOf", deptNameOf);}catch(e){}
+    try{bind("refName", refName);}catch(e){}
+    try{bind("procSeqOf", procSeqOf);}catch(e){}
+    try{bind("procIsSub", procIsSub);}catch(e){}
+    try{bind("sync", sync);}catch(e){}
+    try{bind("$", $);}catch(e){}
+    try{bind("root", root);}catch(e){}
+    try{bind("esc", esc);}catch(e){}
+    try{bind("go", go);}catch(e){}
+    try{bind("fmtDate", fmtDate);}catch(e){}
+    try{bind("u16", u16);}catch(e){}
+    try{bind("CHOICE_DEFS", CHOICE_DEFS);}catch(e){}
+    try{bind("tick", tick);}catch(e){}
+    try{bind("loading", loading);}catch(e){}
+    try{bind("chip", chip);}catch(e){}
+    try{bind("isSub", isSub);}catch(e){}
+    try{bind("seqOf", seqOf);}catch(e){}
+    try{bind("bySeq", bySeq);}catch(e){}
+    try{bind("subsOf", subsOf);}catch(e){}
+    try{bind("cov", cov);}catch(e){}
+    try{bind("pcrBadge", pcrBadge);}catch(e){}
+    try{bind("stepCircle", stepCircle);}catch(e){}
+    try{bind("row", row);}catch(e){}
+    try{bind("funcKeyOf", funcKeyOf);}catch(e){}
+    try{bind("funcNameOf", funcNameOf);}catch(e){}
+    try{bind("v", v);}catch(e){}
+    try{bind("open", open);}catch(e){}
+    try{bind("cnt", cnt);}catch(e){}
+    try{bind("biMissing", biMissing);}catch(e){}
+    try{bind("needsBiReview", needsBiReview);}catch(e){}
+    try{bind("biReviewSet", biReviewSet);}catch(e){}
+    try{bind("kpiTreeTypeClass", kpiTreeTypeClass);}catch(e){}
+    try{bind("renderNode", renderNode);}catch(e){}
+    try{bind("head", head);}catch(e){}
+    try{bind("colOf", colOf);}catch(e){}
+    try{bind("rowOfId", rowOfId);}catch(e){}
+    try{bind("rowTop", rowTop);}catch(e){}
+    try{bind("link", link);}catch(e){}
+    try{bind("nm", nm);}catch(e){}
+    try{bind("colX", colX);}catch(e){}
+    try{bind("g", g);}catch(e){}
+    try{bind("KDEFAULTS", KDEFAULTS);}catch(e){}
+    try{bind("gv", gv);}catch(e){}
+    try{bind("roleFuncId", roleFuncId);}catch(e){}
+    try{bind("rolesOf", rolesOf);}catch(e){}
+    try{bind("matchFunc", matchFunc);}catch(e){}
+    try{bind("funcOf", funcOf);}catch(e){}
+    try{bind("funcDeptOf", funcDeptOf);}catch(e){}
+    try{bind("opt", opt);}catch(e){}
+    try{bind("dirOpts", dirOpts);}catch(e){}
+    try{bind("orgOutName", orgOutName);}catch(e){}
+    try{bind("orgOutcName", orgOutcName);}catch(e){}
+    try{bind("buLabel", buLabel);}catch(e){}
+    try{bind("sampleRow", sampleRow);}catch(e){}
+    try{bind("pretty", pretty);}catch(e){}
+  }
+  publishPulseGlobals();
+  boot();
+  return function stopPulse(){
+    _disposed = true;
+    _dispose.splice(0).forEach(function(fn){ try{ fn(); }catch(e){} });
+  };
+}
