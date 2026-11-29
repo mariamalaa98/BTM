@@ -201,6 +201,8 @@ async function ensureBuForRegion(){
   if(_buByRegion.key===key)return;
   if(!regionId||isGroupRegion(label)){ _buByRegion={key,rows:null}; return; }
   const rows=await L(T.bu,{select:PRIMARY[T.bu],filter:`_${F_BU_REGION}_value eq ${regionId}`,orderby:PRIMARY[T.bu]});
+  // A newer Region pick may have landed while this request was in flight; its list wins.
+  if((APP._suRegion||'')!==key)return;
   _buByRegion={key,rows};
 }
 async function loadRefs(){
@@ -223,12 +225,11 @@ const deptNameOf=id=>{const d=(CACHE.dept||[]).find(x=>recId(x)===id);return d?n
 /* List datasets are fetched once per context and reused; typing filters them in memory (no refetch) */
 let _kpiCache={key:null,rows:null};
 let _procCache={key:null,proc:null,pcrs:null};
-let _jdCache={roles:null,funcs:null};
 let _entCache={rows:null,use:null};
 let _wfCache={rows:null,use:null};
 let _kcatCache={key:null,rows:null};
 let _bindCache={key:null,kpis:null,bindings:null};
-function bustListCaches(){_kpiCache.key=null;_procCache.key=null;_jdCache.roles=null;_entCache.rows=null;_wfCache.rows=null;_kcatCache.key=null;_bindCache.key=null;}
+function bustListCaches(){_kpiCache.key=null;_procCache.key=null;_entCache.rows=null;_wfCache.rows=null;_kcatCache.key=null;_bindCache.key=null;}
 const refName=(entity,id)=>{const r=(CACHE[cacheKey(entity)]||[]).find(x=>recId(x)===id);return r?nameOf(entity,r):'';};
 /* Process pickers: filter by dept/func, label with Main/Sub */
 const procSeqOf=p=>{const s=p[F.proc.seq];return (s==null||s==='')?9999:+s;};
@@ -248,14 +249,51 @@ function mainProcOpts(funcId,excludeId){
     .sort((a,b)=>procSeqOf(a)-procSeqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b)))
     .map(p=>({id:recId(p),label:nameOf(T.process,p)+(p[F.proc.code]?' · '+p[F.proc.code]:'')}));
 }
-/* Lightweight searchable single-select (type to filter by name) */
+/* Fuzzy match: partial words, initials ("hr" → Human Resources), abbreviations ("acct" → Account)
+   and words in any order. A hit does not require the whole label. */
+function fuzzyFold(s){return String(s==null?'':s).toLowerCase();}
+function fuzzyWords(hay){const words=[];const re=/[a-z0-9]+/g;let m;while((m=re.exec(hay)))words.push({i:m.index,w:m[0]});return words;}
+function fuzzySubseq(text,tok){const idx=[];let j=0;for(let i=0;i<text.length&&j<tok.length;i++)if(text[i]===tok[j]){idx.push(i);j++;}return j===tok.length?idx:null;}
+function fuzzyGroup(positions){if(!positions.length)return [];const out=[];let s=positions[0],p=positions[0];for(let i=1;i<=positions.length;i++){if(i===positions.length||positions[i]!==p+1){out.push([s,p+1]);if(i<positions.length)s=positions[i];}if(i<positions.length)p=positions[i];}return out;}
+function fuzzyToken(hay,words,tok){
+  const idx=hay.indexOf(tok);
+  if(idx>=0){const w=words.find(x=>idx>=x.i&&idx<x.i+x.w.length);const atStart=w&&idx===w.i;const whole=w&&atStart&&tok.length===w.w.length;const score=(whole?160:atStart?140:90)+Math.min(tok.length,12);return {score,ranges:[[idx,idx+tok.length]]};}
+  if(tok.length>=2&&tok.length<=words.length){const initials=words.map(w=>w.w[0]).join('');const at=initials.indexOf(tok);if(at>=0){const ranges=[];for(let k=0;k<tok.length;k++)ranges.push([words[at+k].i,words[at+k].i+1]);return {score:70+tok.length*4,ranges};}}
+  let best=null;
+  for(const w of words){const sub=fuzzySubseq(w.w,tok);if(!sub)continue;const span=sub[sub.length-1]-sub[0]+1;if(span>tok.length*3&&tok.length<4)continue;const score=36+tok.length*3-(span-tok.length);if(!best||score>best.score)best={score,ranges:fuzzyGroup(sub.map(i=>w.i+i))};}
+  if(best)return best;
+  if(tok.length>=3){const compact=[];for(let i=0;i<hay.length;i++)if(/[a-z0-9]/.test(hay[i]))compact.push(i);const sub=fuzzySubseq(compact.map(i=>hay[i]).join(''),tok);if(sub){const a=compact[sub[0]],b=compact[sub[sub.length-1]];if(b-a+1<=tok.length*4)return {score:24,ranges:fuzzyGroup(sub.map(i=>compact[i]))};}}
+  return null;
+}
+function fuzzyAnalyze(text,query){
+  const raw=String(text==null?'':text),q=fuzzyFold(query).trim();
+  if(!q)return {score:1,ranges:[]};
+  const hay=fuzzyFold(raw);if(!hay)return {score:0,ranges:[]};
+  const tokens=q.split(/\s+/).filter(Boolean),words=fuzzyWords(hay),ranges=[];let score=0;
+  for(const tok of tokens){const hit=fuzzyToken(hay,words,tok);if(!hit)return {score:0,ranges:[]};score+=hit.score;ranges.push.apply(ranges,hit.ranges);}
+  if(hay===q)score+=400;else if(hay.startsWith(q))score+=80;else if(hay.includes(q))score+=40;
+  if(ranges.length)score+=Math.max(0,24-Math.min.apply(null,ranges.map(r=>r[0])));
+  ranges.sort((a,b)=>a[0]-b[0]);
+  return {score,ranges};
+}
+function fuzzyScore(text,query){return fuzzyAnalyze(text,query).score;}
+function fuzzyMarkup(text,query){
+  const raw=String(text==null?'':text),info=fuzzyAnalyze(raw,query);
+  if(!query||!String(query).trim()||!info.ranges.length)return esc(raw);
+  let out='',i=0;
+  for(const [s,e] of info.ranges){if(e<=i||s>=raw.length)continue;const a=Math.max(s,i),b=Math.min(e,raw.length);if(b<=a)continue;out+=esc(raw.slice(i,a))+'<mark>'+esc(raw.slice(a,b))+'</mark>';i=b;}
+  return out+esc(raw.slice(i));
+}
+function matchesQuery(q,...texts){const query=String(q||'').trim();if(!query)return true;return texts.some(t=>fuzzyScore(t,query)>0);}
+/* Lightweight searchable single-select (type any part of the name) */
 const SS_OPTS={};
 function searchableSelect(id,opts,selectedId,placeholder){
   SS_OPTS[id]=opts;const sel=opts.find(o=>o.id===selectedId);
-  return `<div class="ss-wrap"><input id="${id}_q" class="ss-input" autocomplete="off" placeholder="${esc(placeholder||'Search…')}" value="${sel?esc(sel.label):''}" oninput="ssFilter('${id}')" onfocus="ssFilter('${id}')" onblur="setTimeout(function(){ssHide('${id}');},180)"><input type="hidden" id="${id}" value="${selectedId||''}"><div class="ss-list" id="${id}_list"></div></div>`;
+  return `<div class="ss-wrap"><input id="${id}_q" class="ss-input" autocomplete="off" placeholder="${esc(placeholder||'Search…')}" value="${sel?esc(sel.label):''}" onfocus="this.dataset.pristine='1';ssFilter('${id}',1);setTimeout(()=>{try{if(this.dataset.pristine)this.select();}catch(e){}},0)" oninput="delete this.dataset.pristine;ssFilter('${id}')" onkeydown="ssKey(event,'${id}')" onblur="setTimeout(function(){ssHide('${id}');},180)"><input type="hidden" id="${id}" value="${selectedId||''}"><div class="ss-list" id="${id}_list"></div></div>`;
 }
-function ssFilter(id){const qi=document.getElementById(id+'_q');if(!qi)return;const q=(qi.value||'').trim().toLowerCase();const opts=SS_OPTS[id]||[];const list=document.getElementById(id+'_list');if(!list)return;const f=opts.filter(o=>o.label.toLowerCase().includes(q)).slice(0,60);list.innerHTML=f.length?f.map(o=>`<div class="ss-opt" onmousedown="ssPick('${id}','${o.id}')">${esc(o.label)}</div>`).join(''):'<div class="ss-empty">No match</div>';list.style.display='block';}
-function ssPick(id,oid){const o=(SS_OPTS[id]||[]).find(x=>x.id===oid);const h=document.getElementById(id),qi=document.getElementById(id+'_q');if(h)h.value=oid;if(qi)qi.value=o?o.label:'';ssHide(id);}
+function ssFilter(id,showAll){const qi=document.getElementById(id+'_q');if(!qi)return;const opts=SS_OPTS[id]||[];const list=document.getElementById(id+'_list');if(!list)return;const picked=opts.find(o=>o.id===(document.getElementById(id)||{}).value);let q=(qi.value||'').trim();if(showAll||(qi.dataset.pristine&&picked&&q.toLowerCase()===String(picked.label||'').toLowerCase()))q='';const ranked=opts.map(o=>({o,s:q?fuzzyScore(o.label,q):1})).filter(x=>x.s>0).sort((a,b)=>b.s-a.s).slice(0,60);list.innerHTML=ranked.length?ranked.map(x=>`<div class="ss-opt" onmousedown="ssPick('${id}','${x.o.id}')">${fuzzyMarkup(x.o.label,q)}</div>`).join(''):'<div class="ss-empty">No match</div>';list.style.display='block';}
+function ssKey(e,id){const qi=document.getElementById(id+'_q');if(!qi)return;if((e.key==='Backspace'||e.key==='Delete')&&qi.dataset.pristine&&!(qi.selectionStart===0&&qi.selectionEnd===qi.value.length)){e.preventDefault();qi.value='';delete qi.dataset.pristine;ssFilter(id);} }
+function ssPick(id,oid){const o=(SS_OPTS[id]||[]).find(x=>x.id===oid);const h=document.getElementById(id),qi=document.getElementById(id+'_q');if(h)h.value=oid;if(qi){qi.value=o?o.label:'';delete qi.dataset.pristine;}ssHide(id);}
 function ssHide(id){const l=document.getElementById(id+'_list');if(l)l.style.display='none';}
 /* One shared dropdown node, appended to <body>, reused by every combo — see the .cmb-portal CSS
    comment for why (escapes clipping by overflow:hidden ancestors like .table-wrap). Only one combo
@@ -284,33 +322,56 @@ function cmbPortal(){
   window.addEventListener('resize',cmbHide);
   return _cmbPortal;
 }
-function cmbSync(sel,input){const o=sel.options[sel.selectedIndex];input.value=(o&&(o.value===''||o.value==null))?'':(o?o.text:'');}
+function cmbSync(sel,input){const o=sel.options[sel.selectedIndex];const blank=!o||o.value===''||o.value==null;input.value=blank?'':(o?o.text:'');if(input.parentNode)input.parentNode.classList.toggle('has-value',!blank);}
 function cmbHide(){if(_cmbPortal)_cmbPortal.style.display='none';_cmbActive=null;}
-/* Wraps the matched substring in <mark> so a live search visibly narrows/highlights as you type,
-   instead of the list just silently getting shorter — the confirmation that it IS filtering. */
-function cmbHighlight(text,q){
-  if(!q)return esc(text);
-  const idx=text.toLowerCase().indexOf(q);
-  if(idx<0)return esc(text);
-  return esc(text.slice(0,idx))+'<mark>'+esc(text.slice(idx,idx+q.length))+'</mark>'+esc(text.slice(idx+q.length));
+function cmbBlankIndex(sel){for(let i=0;i<sel.options.length;i++)if(sel.options[i].value==='')return i;return -1;}
+function cmbRank(sel,q){
+  const query=String(q||'').trim();
+  if(!query){const all=[];for(let i=0;i<sel.options.length;i++)all.push({i,s:1});return all;}
+  const out=[];
+  for(let i=0;i<sel.options.length;i++){if(sel.options[i].value==='')continue;const s=fuzzyScore(sel.options[i].text,query);if(s>0)out.push({i,s});}
+  out.sort((a,b)=>b.s-a.s||a.i-b.i);
+  return out;
+}
+function cmbWinner(ranked){if(!ranked.length)return null;if(ranked.length===1)return ranked[0];const a=ranked[0],b=ranked[1];if(a.s>=b.s+30&&a.s>=b.s*1.2)return a;return null;}
+function cmbChoose(sel,input,index){
+  if(index==null||index<0||!sel.options[index])return;
+  if(sel.selectedIndex!==index){sel.selectedIndex=index;try{sel.dispatchEvent(new Event('change',{bubbles:true}));}catch(_){}}
+  delete input.dataset.pristine;
+  cmbSync(sel,input);cmbHide();
 }
 function cmbDraw(sel,input,q){
   const portal=cmbPortal();
-  q=(q||'').toLowerCase();
-  const total=sel.options.length;
-  const matches=[];
-  for(let i=0;i<total;i++){const t=sel.options[i].text;if(!q||t.toLowerCase().indexOf(q)>=0)matches.push(i);}
-  const optHtml=matches.map(i=>`<div class="cmb-opt${i===sel.selectedIndex?' sel':''}" data-i="${i}">${cmbHighlight(sel.options[i].text,q)}</div>`).join('');
-  // Live match count while actively typing — feedback on what's happening now, not an upfront
-  // instructional blurb the user has to read before they've done anything.
-  const countFoot=(q&&matches.length)?`<div class="cmb-hint count">${matches.length} match${matches.length===1?'':'es'}</div>`:'';
+  const query=String(q||'').trim();
+  const ranked=cmbRank(sel,query);
+  const CAP=80,shown=ranked.slice(0,CAP);
+  const hi=-1;
+  const optHtml=shown.map((m,n)=>`<div class="cmb-opt${m.i===sel.selectedIndex?' sel':''}${n===hi?' hl':''}" data-i="${m.i}" data-n="${n}">${fuzzyMarkup(sel.options[m.i].text,query)}</div>`).join('');
+  const more=ranked.length-shown.length;
+  const countFoot=query&&ranked.length?`<div class="cmb-hint count">${ranked.length} match${ranked.length===1?'':'es'}${more?` · showing ${shown.length}`:''}</div>`:'';
   portal.innerHTML=(optHtml||'<div class="cmb-empty">No match</div>')+countFoot;
   const r=input.getBoundingClientRect();
   portal.style.left=Math.round(r.left)+'px';
   portal.style.top=Math.round(r.bottom+3)+'px';
-  portal.style.width=Math.round(Math.max(r.width,160))+'px';
+  portal.style.width=Math.round(Math.max(r.width,180))+'px';
   portal.style.display='block';
-  _cmbActive={sel,input};
+  _cmbActive={sel,input,shown,hi};
+}
+function cmbMove(delta){
+  if(!_cmbActive||!_cmbActive.shown.length)return;
+  const n=_cmbActive.shown.length;
+  let hi=_cmbActive.hi;
+  hi=(hi==null||hi<0)?(delta>0?0:n-1):(hi+delta+n)%n;
+  _cmbActive.hi=hi;
+  const opts=_cmbPortal.querySelectorAll('.cmb-opt');
+  Array.prototype.forEach.call(opts,function(el,i){el.classList.toggle('hl',i===hi);if(i===hi)try{el.scrollIntoView({block:'nearest'});}catch(e){}});
+}
+function cmbApplyTyped(sel,input){
+  if(input.dataset.pristine){cmbSync(sel,input);return;}
+  const typed=(input.value||'').trim();
+  if(!typed){const blank=cmbBlankIndex(sel);if(blank>=0)cmbChoose(sel,input,blank);else cmbSync(sel,input);return;}
+  const winner=cmbWinner(cmbRank(sel,typed));
+  if(winner)cmbChoose(sel,input,winner.i);else cmbSync(sel,input);
 }
 /* Upgrade every native <select> into a searchable combo (keeps the real <select> for value reads + onchange) */
 function buildCombo(sel){
@@ -325,17 +386,29 @@ function buildCombo(sel){
   const input=document.createElement('input');input.type='text';input.className='cmb-input';input.setAttribute('autocomplete','off');
   wrap.appendChild(input);
   const phOpt=Array.prototype.filter.call(sel.options,function(o){return o.value===''||o.value==null;})[0];
-  if(phOpt)input.placeholder=phOpt.text;                 // empty-value option becomes a dimmed placeholder
-  const sync=()=>cmbSync(sel,input);
-  input.addEventListener('focus',function(){cmbDraw(sel,input,'');setTimeout(function(){try{input.select();}catch(e){}},0);});
-  // Belt-and-suspenders: a click on an input that's already focused (e.g. clicked once, list
-  // closed itself, clicked again) doesn't re-fire 'focus' in every browser/embedding context, so
-  // clicking must reliably reopen the list on its own too, not depend solely on the focus event.
-  input.addEventListener('click',function(){cmbDraw(sel,input,input.value);});
-  input.addEventListener('input',function(){cmbDraw(sel,input,input.value);});
-  input.addEventListener('keydown',function(e){if(e.key==='Escape'){cmbHide();sync();input.blur();}});
-  input.addEventListener('blur',function(){setTimeout(function(){cmbHide();sync();},170);});
-  sync();
+  if(phOpt)input.placeholder=phOpt.text;
+  if(phOpt){
+    const clear=document.createElement('button');
+    clear.type='button';clear.className='cmb-clear';clear.tabIndex=-1;clear.setAttribute('aria-label','Clear');clear.textContent='×';
+    clear.addEventListener('mousedown',function(e){e.preventDefault();e.stopPropagation();const blank=cmbBlankIndex(sel);if(blank>=0)cmbChoose(sel,input,blank);else{input.value='';cmbSync(sel,input);}cmbHide();});
+    wrap.appendChild(clear);
+  }
+  const liveQuery=function(){return input.dataset.pristine?'':input.value;};
+  input.addEventListener('focus',function(){input.dataset.pristine='1';cmbDraw(sel,input,'');setTimeout(function(){if(input.dataset.pristine&&document.activeElement===input){try{input.select();}catch(e){}}},0);});
+  // A second click on an already-focused field does not re-fire focus, so click reopens the list.
+  // While the field still shows the saved value, the list stays the full set — typing replaces it.
+  input.addEventListener('click',function(){cmbDraw(sel,input,liveQuery());});
+  input.addEventListener('input',function(){delete input.dataset.pristine;cmbDraw(sel,input,input.value);});
+  input.addEventListener('keydown',function(e){
+    if(e.key==='Escape'){delete input.dataset.pristine;cmbHide();cmbSync(sel,input);input.blur();return;}
+    if((e.key==='Backspace'||e.key==='Delete')&&input.dataset.pristine&&!(input.selectionStart===0&&input.selectionEnd===input.value.length)){
+      e.preventDefault();input.value='';delete input.dataset.pristine;cmbDraw(sel,input,'');return;
+    }
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!_cmbActive||_cmbActive.input!==input)cmbDraw(sel,input,liveQuery());cmbMove(e.key==='ArrowDown'?1:-1);return;}
+    if(e.key==='Enter'){e.preventDefault();if(_cmbActive&&_cmbActive.input===input&&_cmbActive.hi>=0&&_cmbActive.shown[_cmbActive.hi])cmbChoose(sel,input,_cmbActive.shown[_cmbActive.hi].i);else cmbApplyTyped(sel,input);}
+  });
+  input.addEventListener('blur',function(){setTimeout(function(){if(_cmbActive&&_cmbActive.input===input){cmbApplyTyped(sel,input);cmbHide();}},170);});
+  cmbSync(sel,input);
 }
 let _enhBusy=false,_enhQ=false;
 function enhanceSelects(rootEl){if(_enhBusy)return;_enhBusy=true;try{const r=rootEl||document;const sels=r.querySelectorAll?r.querySelectorAll('select:not([data-enh])'):[];Array.prototype.forEach.call(sels,buildCombo);}catch(e){}finally{_enhBusy=false;}}
@@ -346,7 +419,10 @@ function cacheKey(entity){return entity===T.dept?'dept':entity===T.func?'func':e
 /* ============================================================================
    APP STATE + UI helpers
    ============================================================================ */
-const APP={ ctx:{dept:'',func:''}, user:'', userId:'', _suRegion:'', _suBu:'' };
+const APP={ ctx:{dept:'',func:''}, user:'', userId:'', userMail:'', _suRegion:'', _suBu:'', _navOpen:true };
+// Tab buttons call APP._ptab / APP._kview / APP._proctab from inline onclick.
+// Those handlers only see window, not this function's locals.
+window.APP=APP;
 const $=s=>document.querySelector(s);
 const root=()=>mount;
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -505,7 +581,7 @@ async function exportKpis(){
   const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
   let all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
   const q=(APP._ksearch||'').trim().toLowerCase();
-  if(q)all=all.filter(k=>nameOf(T.kpi,k).toLowerCase().includes(q)||String(k[F.kpi.code]||'').toLowerCase().includes(q));
+  if(q)all=all.filter(k=>matchesQuery(q,nameOf(T.kpi,k),k[F.kpi.code]));
   if(!all.length){toast('Nothing to export','No KPIs in the current filter',true);return;}
   const kcols=KCOLS(),kHeader=kcols.map(c=>c.h),kRows=all.map(k=>kcols.map(c=>c.exp(k)));
   // driver bindings whose target KPI is in the exported set
@@ -644,7 +720,7 @@ async function importKpis(file){
 }
 function closeOverlay(){const o=$('.overlay');if(o)o.remove();}
 function confirmModal(title,body,ok,onOk){const o=document.createElement('div');o.className='overlay modal-overlay';
-  o.innerHTML=`<div class="modal"><h2>${esc(title)}</h2><p>${body}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>${esc(ok)}</button></div></div>`;
+  o.innerHTML=`<div class="modal"><h2>${esc(title)}</h2><p>${body}</p><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" data-ok>${esc(ok)}</button></div></div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();if(e.target.hasAttribute('data-ok')){o.remove();onOk();}});document.body.appendChild(o);}
 function drawer(title,sub,bodyHtml,wide){closeOverlay();const o=document.createElement('div');o.className='overlay';
   o.innerHTML=`<div class="drawer ${wide?'wide':''}"><button class="drawer-close" data-x>✕</button><div class="drawer-head"><div class="eyebrow">BTM</div><h2>${esc(title)}</h2><p>${esc(sub||'')}</p></div><div id="drawer-body">${bodyHtml}</div></div>`;
@@ -659,6 +735,7 @@ function kpiDriverOpts(deptId,selected,excludeId){
 function statusBadge(label){const teal=['Active','HRBP Approved','Approved','Applied','Measurement Active'];const amber=['Under Redesign','Pending BI Review','Pending Dept Head Approval','Dept Head Approved','Draft','Submitted'];const red=['Retired','Archived','Rejected'];
   let c='grey';if(teal.includes(label))c='teal';else if(amber.includes(label))c='amber';else if(red.includes(label))c='red';return `<span class="badge ${c}"><i></i>${esc(label||'—')}</span>`;}
 function pageHead(eyebrow,title,desc,actions){return `<div class="page-head"><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="head-actions">${actions||''}</div></div>`;}
+function searchField(id,value,placeholder,handler){return `<div class="search-wrap"><input id="${id}" class="search" placeholder="${esc(placeholder)}" value="${esc(value||'')}" oninput="${handler}(this.value)" autocomplete="off"><button type="button" class="search-clear" tabindex="-1" aria-label="Clear search" onmousedown="event.preventDefault()" onclick="var i=document.getElementById('${id}');if(i){i.value='';${handler}('');i.focus();}">×</button></div>`;}
 const loading=()=>{$('#view').innerHTML='<div class="loading">Loading…</div>';};
 function notConnected(){return `<div class="empty" style="padding:80px 20px">${UIICON.warn}<strong>Not connected to Dataverse</strong><span>This app reads live Andalusia Pulse data and contains no sample data.<br>Open it in the Power Apps player (npx power-apps run) to use it.</span></div>`;}
 
@@ -668,10 +745,6 @@ function notConnected(){return `<div class="empty" style="padding:80px 20px">${U
 const ICO={
   processes:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M6.5 10v3a3 3 0 0 0 3 3H14"/></svg>',
   kpis:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>',
-  org:'<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v3M6 16v-1.5h12V16"/></svg>',
-  jd:'<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
-  cr:'<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
-  entities:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="6" rx="1"/><rect x="13" y="4" width="8" height="6" rx="1"/><rect x="8" y="14" width="8" height="6" rx="1"/><path d="M7 10v2h10v-2M12 12v2"/></svg>',
   workflows:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="6" height="4" rx="1"/><rect x="15" y="5" width="6" height="4" rx="1"/><rect x="9" y="15" width="6" height="4" rx="1"/><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2"/></svg>',
   setupKpis:'<svg viewBox="0 0 24 24"><path d="M4 19V5M10 19V9M16 19v-7M22 19V3"/></svg>',
   setupBind:'<svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h6a4 4 0 0 1 4 4v6"/></svg>',
@@ -679,6 +752,7 @@ const ICO={
 };
 const UIICON={
   app:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 5.5h16M4 12h16M4 18.5h16"/><path d="M8 3v18M16 3v18"/></svg>',
+  menu:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   user:'<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
   filters:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="12" cy="18" r="2"/></svg>',
   region:'<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
@@ -690,32 +764,66 @@ const UIICON={
 };
 const NAV=[
   {group:'1 · Setup',items:[{id:'setupKpis',label:'KPI Catalogue',route:'#/setup/kpis'},{id:'setupBind',label:'Driver Bindings',route:'#/setup/bindings'},{id:'setupLinks',label:'Org Linkage',route:'#/setup/orglinkage'}]},
-  {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]},
-  {group:'Organization',items:[{id:'org',label:'Org Chart',route:'#/org'},{id:'jd',label:'JD Library',route:'#/jd'},{id:'cr',label:'Change Requests',route:'#/cr'},{id:'entities',label:'Entities',route:'#/entities'}]}
+  {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]}
 ];
+/* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
+   queries; required = the page always runs on one concrete Department + Function (ensureSetupScope). */
+const PAGE_SCOPE={
+  setupKpis:{orgScope:true,required:true},
+  setupBind:{orgScope:false,required:true},
+  setupLinks:{orgScope:true,required:true},
+  processes:{orgScope:false,required:false},
+  kpis:{orgScope:false,required:false}
+};
+function navPrefKey(){ return 'btm.navOpen.'+(APP.userId||'signed-out'); }
+function restoreNavOpen(){
+  APP._navOpen=true;
+}
+function rememberNavOpen(){
+  try{ localStorage.setItem(navPrefKey(), APP._navOpen?'1':'0'); }catch(e){}
+}
+function toggleNav(){
+  APP._navOpen=!APP._navOpen;
+  rememberNavOpen();
+  const shellEl=document.querySelector('.app-shell');
+  if(shellEl) shellEl.classList.toggle('is-collapsed', !APP._navOpen);
+  const btn=document.querySelector('.nav-toggle');
+  if(btn){ btn.setAttribute('aria-expanded', APP._navOpen?'true':'false'); btn.setAttribute('aria-label', APP._navOpen?'Close menu':'Open menu'); }
+}
 function shell(active){
-  const nav=NAV.map(g=>`<div class="nav-group ${g.group==='Organization'?'org':''}">${esc(g.group)}</div>`+g.items.map(it=>`<button class="${it.id===active?'active':''}" onclick="go('${it.route}')">${ICO[it.id]||''}${esc(it.label)}</button>`).join('')).join('');
+  const nav=NAV.map(g=>`<div class="side-group"><div class="side-group-label">${esc(g.group)}</div>`+g.items.map(it=>`<button type="button" class="side-item${it.id===active?' is-current':''}"${it.id===active?' aria-current="page"':''} onclick="go('${it.route}')"><span class="side-item-icon">${ICO[it.id]||''}</span><span class="side-item-label">${esc(it.label)}</span></button>`).join('')+`</div>`).join('');
   const regionSel=`<select id="ctxRegion" onchange="setSuRegion(this.value)"><option value="">All regions</option>${(CACHE.region||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${APP._suRegion===id?'selected':''}>${esc(nameOf(T.region,r))}</option>`;}).join('')}</select>`;
   // The server-fetched, Region-scoped list (see ensureBuForRegion/setSuRegion) when one is loaded
   // for the current Region; otherwise every Business Unit, unfiltered (no Region picked, or Region
   // is "Group" — which spans all of them by definition).
   const buOptsList=(_buByRegion.key===(APP._suRegion||'')&&_buByRegion.rows)?_buByRegion.rows:(CACHE.bu||[]);
   const buSel=`<select id="ctxBu" onchange="setSuBu(this.value)"><option value="">All business units</option>${buOptsList.map(u=>{const id=recId(u);return `<option value="${id}" ${APP._suBu===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('')}</select>`;
-  const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)"><option value="">All departments</option>${refOpts(T.dept,APP.ctx.dept)}</select>`;
+  const scope=PAGE_SCOPE[active]||{};
+  const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)">${scope.required?'':'<option value="">All departments</option>'}${refOpts(T.dept,APP.ctx.dept)}</select>`;
   const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
-  const funcSel=`<select id="ctxFunc" onchange="setCtx('func',this.value)"><option value="">All functions</option>${funcs.map(f=>{const id=recId(f);return `<option value="${id}" ${APP.ctx.func===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('')}</select>`;
+  const funcBlank=scope.required?(funcs.length?'':'<option value="">No functions in this department</option>'):'<option value="">All functions</option>';
+  const funcSel=`<select id="ctxFunc" onchange="setCtx('func',this.value)">${funcBlank}${funcs.map(f=>{const id=recId(f);return `<option value="${id}" ${APP.ctx.func===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('')}</select>`;
   const chip=(cls,label,icon,select)=>`<div class="ctx-chip ${cls||''}"><div class="ctx-label">${icon}<span>${esc(label)}</span></div>${select}</div>`;
-  return `<div class="app-shell">
-    <div class="sidebar"><div class="rail-home">FOUNDATION LAYER</div><nav>${nav}</nav><div class="rail-foot">v2.2 · BA scope</div></div>
-    <div class="workspace">
-      <div class="topbar"><div class="brand-mark">${UIICON.app}</div><div class="brand">Andalusia <span>Pulse</span></div>
-        <div class="module-title">Business Transformation Manager</div>
-        <div class="ctx-bar">${chip('', 'Region', UIICON.region, regionSel)}${chip('', 'Business Unit', UIICON.bu, buSel)}${chip('', 'Department', UIICON.dept, deptSel)}${chip('func', 'Function', UIICON.func, funcSel)}</div>
-        <div class="user-pill">${UIICON.user}<span>${esc(APP.user||'—')}</span></div></div>
+  const orgChips=scope.orgScope?chip('', 'Region', UIICON.region, regionSel)+chip('', 'Business Unit', UIICON.bu, buSel):'';
+  return `<div class="page-stage"><div class="app-shell${APP._navOpen?'':' is-collapsed'}">
+    <header class="topbar">
+      <button type="button" class="nav-toggle" onclick="toggleNav()" aria-expanded="${APP._navOpen?'true':'false'}" aria-label="${APP._navOpen?'Close menu':'Open menu'}">${UIICON.menu}</button>
+      <h1 class="app-title">Business Transformation Manager</h1>
+      <div class="profile-chip"><span class="profile-avatar">${UIICON.user}</span><div><strong>${esc(APP.user||'—')}</strong><span>${esc(APP.userMail||'Signed in')}</span></div></div>
+    </header>
+    <aside class="sidebar"><nav class="side-nav" aria-label="Business Transformation Manager">${nav}</nav></aside>
+    <div class="app-content">
+      <div class="ctx-bar">${orgChips}${chip('', 'Department', UIICON.dept, deptSel)}${chip('func', 'Function', UIICON.func, funcSel)}</div>
       <div class="page-content" id="view"></div>
-    </div></div>`;
+    </div></div></div>`;
 }
-function setCtx(k,v){APP.ctx[k]=v;if(k==='dept')APP.ctx.func='';_activeNav='';render();}
+function setCtx(k,v){
+  APP.ctx[k]=v;
+  if(k==='dept')APP.ctx.func='';
+  // A Function belongs to exactly one Department, so picking it first fills that Department in.
+  if(k==='func'&&v&&!APP.ctx.dept){const f=(CACHE.func||[]).find(x=>recId(x)===v);if(f&&lid(f,F.funcDept))APP.ctx.dept=lid(f,F.funcDept);}
+  _activeNav='';render();
+}
 function ctxFilter(){const c=[];if(APP.ctx.dept)c.push(`_${F.proc.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.proc.func}_value eq ${APP.ctx.func}`);return c.join(' and ');}
 
 /* ============================================================================
@@ -737,12 +845,12 @@ async function viewProcesses(){
   const ptab=APP._proctab||'all';
   const tabs=`<div class="tabs" style="margin-top:0"><button class="${ptab==='all'?'active':''}" onclick="APP._proctab='all';viewProcesses()">All Processes</button>
     <button class="${ptab==='pending'?'active':''}" onclick="APP._proctab='pending';viewProcesses()">Pending Change Requests${pendingIds.size?` (${pendingIds.size})`:''}</button></div>`;
-  const search=`<div class="filterbar"><input id="procSearch" class="search" placeholder="Search process by name or code…" value="${esc(APP._psearch||'')}" oninput="procSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">Steps follow Sequence order · use ▸ to expand sub-processes · Department &amp; Function filter from the context bar</span></div>`;
+  const search=`<div class="filterbar">${searchField('procSearch',APP._psearch,'Search process by name or code…','procSearch')}<span style="font-size:11.5px;color:var(--text-muted)">Steps follow Sequence order · use ▸ to expand sub-processes · Department &amp; Function filter from the context bar</span></div>`;
   $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button>`)+search+tabs+`<div id="proc-body">${procTableHtml(allProc,pendingIds,ptab,(APP._psearch||'').trim().toLowerCase())}</div>`;
 }
 function procTableHtml(allProc,pendingIds,ptab,q){
   let list=ptab==='pending'?allProc.filter(p=>pendingIds.has(recId(p))):allProc;
-  if(q)list=list.filter(p=>nameOf(T.process,p).toLowerCase().includes(q)||String(p[F.proc.code]||'').toLowerCase().includes(q));
+  if(q)list=list.filter(p=>matchesQuery(q,nameOf(T.process,p),p[F.proc.code]));
   const isSub=p=>p[F.proc.cls]===620930001||fv(p,F.proc.cls)==='Sub Process';
   const seqOf=p=>{const s=p[F.proc.seq];return (s===undefined||s===null||s==='')?9999:+s;};
   const bySeq=(a,b)=>seqOf(a)-seqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b));
@@ -797,7 +905,7 @@ function processDrawer(p){
      <div class="field wide"><span>Description <b>*</b></span><textarea id="f_desc">${esc(p[F.proc.desc]||'')}</textarea></div>
    </div>
    <div class="inline-note">⛛ A process cannot move to Active until Description and Owner Role are populated (BRL-BTM-02). Process Code is auto-generated.</div>
-   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveProcess,'${id}')">${id?'Save':'Create Process'}</button></div></div>`);
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveProcess,'${id}')">${id?'Save':'Create Process'}</button></div></div>`);
   refreshProcParent();
 }
 function refreshProcParent(){
@@ -872,7 +980,7 @@ async function viewProcess(id){
       <dt>Department</dt><dd>${esc(lnm(p,F.proc.dept))}</dd><dt>Function</dt><dd>${esc(lnm(p,F.proc.func))}</dd>
       <dt>Sector</dt><dd>${esc(fv(p,F.proc.sector)||'—')}</dd><dt>Owner Role</dt><dd>${esc(lnm(p,F.proc.role)||'—')}</dd>
       <dt>Policy Coverage</dt><dd>${esc(fv(p,F.proc.pct)||'—')}</dd></dl></div>
-      <div class="surface"><h3>Description</h3><p style="font-size:12px;color:#52656c;line-height:1.6">${esc(p[F.proc.desc]||'—')}</p></div></div>`;
+      <div class="surface"><h3>Description</h3><p style="font-size:12px;color:var(--text-secondary);line-height:1.6">${esc(p[F.proc.desc]||'—')}</p></div></div>`;
   } else if(tab==='Stream View'){ panel=renderStream(acts); }
   else if(tab==='Activities'){
     panel=`<div class="section-toolbar"><h2>Activities (${acts.length})</h2><button class="btn primary sm" onclick="activityDrawer('${id}')">+ Add Activity</button></div>`+
@@ -899,7 +1007,7 @@ async function viewProcess(id){
        wfs.map(w=>{const wid2=recId(w);const wfpid=wfpByWf[wid2]||'';return `<tr><td><strong>${esc(w[F.wf.name]||nameOf(T.workflow,w)||'—')}</strong>${w[F.wf.desc]?`<small>${esc(w[F.wf.desc])}</small>`:''}</td><td>${esc(lnm(w,F.wf.owner)||'—')}</td><td class="mono">${esc(w[F.wf.ver]||'—')}</td><td>${w[F.wf.ai]?'Yes':'No'}</td><td>${statusBadge(fv(w,F.wf.status))}</td><td style="text-align:right"><button class="btn sm" onclick="editWorkflow('${id}','${wid2}')">Edit</button>${wfpid?`<button class="btn danger sm" style="margin-left:5px" onclick="unlinkWorkflow('${id}','${wfpid}')">Unlink</button>`:''}</td></tr>`;}).join('')+
        `</tbody></table></div>`:`<div class="empty" style="margin-top:12px">No workflow linked yet. Click <b>+ Add Workflow</b> to create one or attach an existing workflow.</div>`);
   } else if(tab==='Version Log'){
-    panel=`<div class="surface" style="margin-bottom:14px"><h3>How version snapshots work</h3><p style="font-size:12px;color:#52656c;line-height:1.6">Each redesign step writes an immutable JSON snapshot of the process — its activities, KPIs and roles. <b>As-Is</b> is captured when you press <b>↻ Redesign</b>, <b>To-Be</b> when you <b>Submit for approval</b>, and <b>Implemented</b> when you <b>Approve &amp; activate</b>. Snapshots are create-only history; nothing is overwritten. To test: open an <b>Active</b> process → ↻ Redesign → Submit → Approve, then return here.</p></div>`+
+    panel=`<div class="surface" style="margin-bottom:14px"><h3>How version snapshots work</h3><p style="font-size:12px;color:var(--text-secondary);line-height:1.6">Each redesign step writes an immutable JSON snapshot of the process — its activities, KPIs and roles. <b>As-Is</b> is captured when you press <b>↻ Redesign</b>, <b>To-Be</b> when you <b>Submit for approval</b>, and <b>Implemented</b> when you <b>Approve &amp; activate</b>. Snapshots are create-only history; nothing is overwritten. To test: open an <b>Active</b> process → ↻ Redesign → Submit → Approve, then return here.</p></div>`+
       (snaps.length?`<div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Type</th><th>Captured</th><th></th></tr></thead><tbody>`+
        snaps.map(sn=>{const sid=recId(sn);return `<tr><td class="mono">${esc(sn[PRIMARY[T.snapshot]]||sid.slice(0,8))}</td><td>${statusBadge(fv(sn,F.snap.type)||'—')}</td><td>${fmtDate(sn.createdon)}</td><td style="text-align:right"><button class="btn sm" onclick="viewSnapshot('${sid}')">View JSON</button></td></tr>`;}).join('')+
        `</tbody></table></div>`:`<div class="empty">No snapshots yet. Press <b>↻ Redesign</b> on an Active process to capture the first (As-Is) snapshot.</div>`);
@@ -918,7 +1026,7 @@ async function viewProcess(id){
 }
 function renderStream(acts){
   if(!acts.length)return `<div class="empty">Add activities to see the value stream.</div>`;
-  let h='<div class="surface"><h3>Stream View — Trigger → Value Created</h3><p style="font-size:11px;color:#60727a;margin:0 0 8px">Read-only. Amber connectors mark a hand-off where the performer role changes.</p><div class="stream-scroll"><div class="stream">';
+  let h='<div class="surface"><h3>Stream View — Trigger → Value Created</h3><p style="font-size:11px;color:var(--text-secondary);margin:0 0 8px">Read-only. Amber connectors mark a hand-off where the performer role changes.</p><div class="stream-scroll"><div class="stream">';
   h+=`<div class="stream-end">▶<br>Trigger</div><div class="stream-arrow">→</div>`;
   acts.forEach((a,i)=>{const auto=a[F.act.type]===2;
     h+=`<div class="stream-node"><div style="color:var(--accent);font-size:9px;font-weight:700">${auto?'⚡ ':''}${esc(fv(a,F.act.type)||'')}</div><strong>${esc(a[F.act.name])}</strong><small>${esc(lnm(a,F.act.role))}</small>${a[F.act.sla]?`<em>SLA ${esc(a[F.act.sla])}</em>`:''}</div>`;
@@ -953,7 +1061,7 @@ function activityDrawer(pid,aid){
      <div class="field"><span>SLA</span><input id="a_sla" value="${esc(cur[F.act.sla]||'')}"></div>
      <div class="field"><span>Status</span><select id="a_status">${selOpts(CH.simpleStatus,cur[F.act.status]||1)}</select></div>
      <div class="field wide"><span>Description <b>*</b></span><textarea id="a_desc">${esc(cur[F.act.desc]||'')}</textarea></div>
-   </div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveActivity,'${pid}','${aid||''}')">${aid?'Save':'Add Activity'}</button></div></div>`);
+   </div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveActivity,'${pid}','${aid||''}')">${aid?'Save':'Add Activity'}</button></div></div>`);
   if(aid)G(T.activity,aid).then(r=>open(r||{})); else open({});
 }
 async function saveActivity(pid,aid){
@@ -973,10 +1081,10 @@ function relatedDrawer(pid){
    ? `<div class="form-grid"><div class="field wide"><span>Entity <b>*</b></span><select id="re_entity"><option value="">— select an entity —</option>${opts.map(e=>`<option value="${recId(e)}">${esc(nameOf(T.entity,e))}${fv(e,F.ent.cat)?(' · '+esc(fv(e,F.ent.cat))):''}</option>`).join('')}</select></div>
        <div class="field"><span>Status</span><select id="re_status">${selOpts(CH.retireStatus,1)}</select></div>
        <div class="field wide"><span>Note <small style="color:var(--text-muted)">(optional)</small></span><textarea id="re_desc" placeholder="How this process touches the entity"></textarea></div></div>
-       <div class="inline-note">Pick from the reusable entity dictionary. Need a new one? Create it on the <b>Entities</b> tab — entities are shared across processes.</div>`
-   : `<div class="empty" style="padding:24px">▦<strong>No entities defined yet</strong><span>Create reusable entities on the <b>Entities</b> tab first, then attach them here by selection.</span></div>`;
+       <div class="inline-note">Pick from the reusable entity dictionary. Entities are shared across processes.</div>`
+   : `<div class="empty" style="padding:24px">▦<strong>No entities defined yet</strong><span>There are no entities available to attach.</span></div>`;
   drawer('Add Related Entity','Attach a reusable business entity to this process by selection.',
-    body+`<div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button>${opts.length?`<button class="btn primary" onclick="once(this,saveRelated,'${pid}')">Add</button>`:`<button class="btn primary" onclick="closeOverlay();go('#/entities')">Go to Entities</button>`}</div></div>`);}
+    body+`<div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button>${opts.length?`<button class="btn primary" onclick="once(this,saveRelated,'${pid}')">Add</button>`:''}</div></div>`);}
 async function saveRelated(pid){const ent=document.getElementById('re_entity').value;if(!ent){toast('Entity required','Select an entity from the dictionary',true);return;}
   const dup=await L(T.related,{filter:`_${F.rel.process}_value eq ${pid} and _${F.rel.entity}_value eq ${ent}`,select:`_${F.rel.entity}_value`});
   if(dup.length){toast('Already linked','This entity is already related to this process',true);return;}
@@ -984,43 +1092,6 @@ async function saveRelated(pid){const ent=document.getElementById('re_entity').v
   Object.assign(data,B(T.related,F.rel.process,T.process,pid),B(T.related,F.rel.entity,T.entity,ent));
   try{await C(T.related,data);_entCache.rows=null;toast('Added','Entity attached to this process');closeOverlay();viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}}
 function delRelatedEntity(pid,rid){confirmModal('Remove related entity?','This unlinks the entity from this process. The entity itself stays in the dictionary.','Remove',async()=>{try{await D(T.related,rid);_entCache.rows=null;toast('Removed','Entity unlinked from process');viewProcess(pid);}catch(e){toast('Failed',(e&&e.message),true);}});}
-
-/* ===== Entities master (reusable dictionary) ===== */
-async function viewEntities(){
-  loading();
-  if(!_entCache.rows){
-    const [ents,rels]=await Promise.all([L(T.entity,{orderby:F.ent.name}),L(T.related,{select:`_${F.rel.entity}_value`})]);
-    const use={};rels.forEach(r=>{const e=lid(r,F.rel.entity);if(e)use[e]=(use[e]||0)+1;});
-    _entCache.rows=ents;_entCache.use=use;CACHE.entity=ents;
-  }
-  const search=`<div class="filterbar"><input id="entSearch" class="search" placeholder="Search entity…" value="${esc(APP._esearch||'')}" oninput="entSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">Reusable entity dictionary — processes attach these on their Related Entities tab by selection</span></div>`;
-  $('#view').innerHTML=pageHead('Foundation · Master Data','Entities','The reusable business-entity dictionary (Patient, Visit, Claim, Account…). Create once here, then attach to any number of processes.',`<button class="btn primary" onclick="entityDrawer()">+ New Entity</button>`)+search+`<div id="ent-body">${entTableHtml((APP._esearch||'').trim().toLowerCase())}</div>`;
-}
-function entTableHtml(q){
-  const ents=_entCache.rows||[],use=_entCache.use||{};
-  const list=q?ents.filter(e=>nameOf(T.entity,e).toLowerCase().includes(q)||String(fv(e,F.ent.cat)||'').toLowerCase().includes(q)):ents;
-  return list.length?`<div class="table-wrap"><table><thead><tr><th>Entity</th><th>Category</th><th>Description</th><th>Used by</th><th></th></tr></thead><tbody>`+
-    list.map(e=>{const id=recId(e);const n=use[id]||0;return `<tr><td><strong>${esc(nameOf(T.entity,e))}</strong></td><td>${esc(fv(e,F.ent.cat)||'—')}</td><td style="max-width:340px"><span style="white-space:normal">${esc(e[F.ent.desc]||'—')}</span></td><td>${n?`<span class="badge teal"><i></i>${n} process${n===1?'':'es'}</span>`:'<span class="badge grey"><i></i>unused</span>'}</td><td style="text-align:right"><button class="btn sm" onclick="entityDrawer('${id}')">Edit</button>${n?'':`<button class="btn danger sm" style="margin-left:5px" onclick="delEntity('${id}')">Delete</button>`}</td></tr>`;}).join('')+
-    `</tbody></table></div>`:`<div class="empty">▦<strong>${q?'No match':'No entities yet'}</strong><span>${q?'Try a different search.':'Create the reusable business entities your processes reference.'}</span></div>`;
-}
-function entSearch(v){APP._esearch=v;const el=document.getElementById('ent-body');if(el)el.innerHTML=entTableHtml((v||'').trim().toLowerCase());}
-function entityDrawer(eid){
-  const e=eid?((_entCache.rows||[]).find(x=>recId(x)===eid)||{}):{};
-  drawer(eid?'Edit Entity':'New Entity','A reusable business entity that any process can reference.',
-   `<div class="form-grid">
-     <div class="field wide"><span>Entity Name <b>*</b></span><input id="e_name" value="${esc(e[F.ent.name]||'')}" placeholder="Patient / Visit / Claim / Account…"></div>
-     <div class="field"><span>Category</span><select id="e_cat">${selOpts(CH.entityCategory,e[F.ent.cat]||1)}</select></div>
-     <div class="field wide"><span>Description</span><textarea id="e_desc">${esc(e[F.ent.desc]||'')}</textarea></div></div>
-     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveEntity,'${eid||''}')">${eid?'Save':'Create'}</button></div></div>`);
-}
-async function saveEntity(eid){
-  const name=document.getElementById('e_name').value.trim();if(!name){toast('Entity name required','',true);return;}
-  const data={};data[F.ent.name]=name;data[F.ent.cat]=+document.getElementById('e_cat').value;data[F.ent.desc]=document.getElementById('e_desc').value.trim();
-  try{ if(eid)await U(T.entity,eid,data); else await C(T.entity,data);
-    _entCache.rows=null;toast(eid?'Saved':'Created','Entity '+(eid?'updated':'added to the dictionary'));closeOverlay();await loadRefs();viewEntities();
-  }catch(e){toast('Save failed',(e&&e.message),true);}
-}
-function delEntity(eid){confirmModal('Delete entity?','This removes the entity from the dictionary. Only unused entities can be deleted.','Delete',async()=>{try{await D(T.entity,eid);_entCache.rows=null;toast('Deleted','Entity removed');await loadRefs();viewEntities();}catch(e){toast('Delete failed',(e&&e.message),true);}});}
 
 /* ===== Workflows (reusable; attached to processes via btm_workflowprocess) ===== */
 function addWorkflowDrawer(pid){
@@ -1037,7 +1108,7 @@ function addWorkflowDrawer(pid){
        <div class="field wide"><span>BPMN File <small style="color:var(--text-muted)">(optional)</small></span><input type="file" id="wl_file" accept=".bpmn,.xml,.pdf,.png,.svg"></div>
      </div>
      <div class="inline-note">Pick an existing workflow to reuse it across processes, or leave it on “Create a new workflow” and fill the fields. (BPMN files aren’t stored yet — tell me File-column vs. note and I’ll add upload/preview.)</div>
-     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflowLink,'${pid}')">Add</button></div></div>`);
+     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflowLink,'${pid}')">Add</button></div></div>`);
 }
 async function saveWorkflowLink(pid){
   const existing=document.getElementById('wl_existing').value;
@@ -1072,7 +1143,7 @@ async function editWorkflow(pid,wid){
      <div class="field wide"><span>Description</span><textarea id="w_desc">${esc(w[F.wf.desc]||'')}</textarea></div>
      <div class="field wide"><span>BPMN File</span><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input type="file" id="w_file" accept=".bpmn,.xml,.pdf,.png,.svg"><button type="button" class="btn sm" onclick="downloadWorkflowFile('${wid}')">⤓ Download current</button></div></div>
    </div>
-   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflow,'${pid}','${wid}')">Save</button></div></div>`);
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflow,'${pid}','${wid}')">Save</button></div></div>`);
 }
 async function saveWorkflow(pid,wid){
   const name=document.getElementById('w_name').value.trim();if(!name){toast('Workflow name required','',true);return;}
@@ -1107,12 +1178,12 @@ function pcrDrawer(pid){drawer('New Change Request','Records the reason a proces
    <div class="field"><span>Status</span><select id="pcr_status">${selOpts(CH.pcrStatus,1)}</select></div>
    <div class="field"><span>Created By</span><input value="${esc(APP.user)}" disabled></div></div>
    <div class="inline-note">Saving as Draft flags this process under "Pending Change Requests" until it is Approved or Rejected.</div>
-   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn primary" onclick="once(this,savePcr,'${pid}')">Create Change Request</button></div></div>`);}
+   <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,savePcr,'${pid}')">Create Change Request</button></div></div>`);}
 async function savePcr(pid){const need=document.getElementById('pcr_need').value.trim();if(!need){toast('Reason required','A change request must state the reason',true);return;}
   const data={};data[F.pcr.need]=need;data[F.pcr.status]=+document.getElementById('pcr_status').value;Object.assign(data,B(T.pcr,F.pcr.process,T.process,pid));
   try{await C(T.pcr,data);toast('Created','Change request raised');closeOverlay();APP._ptab='Change Requests';viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}}
 function pcrDecision(pid,cid,approve){if(approve){confirmModal('Approve change request?','The reason is accepted; the process can proceed to redesign.','Approve',async()=>{const d={};d[F.pcr.status]=2;await U(T.pcr,cid,d);toast('Approved','Change request approved');viewProcess(pid);});}
-  else{drawer('Reject change request','State why this change is not approved.',`<div class="field wide"><span>Reason <b>*</b></span><textarea id="pcr_rej"></textarea></div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn danger" onclick="once(this,doPcrReject,'${pid}','${cid}')">Reject</button></div></div>`);}}
+  else{drawer('Reject change request','State why this change is not approved.',`<div class="field wide"><span>Reason <b>*</b></span><textarea id="pcr_rej"></textarea></div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" onclick="once(this,doPcrReject,'${pid}','${cid}')">Reject</button></div></div>`);}}
 async function doPcrReject(pid,cid){const c=document.getElementById('pcr_rej').value.trim();if(!c){toast('Reason required','',true);return;}const d={};d[F.pcr.status]=3;d[F.pcr.comment]=c;await U(T.pcr,cid,d);toast('Rejected','Change request rejected');closeOverlay();viewProcess(pid);}
 
 /* ============================================================================
@@ -1144,7 +1215,7 @@ async function viewKpis(){
   const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="APP._kview='list';render()">List</button><button onclick="APP._kview='hierarchy';render()">Hierarchy</button><button class="${review?'active':''}" onclick="APP._kview='review';render()">BI Review${nc?` (${nc})`:''}</button></div>`;
   const summary=`<div class="kpi-summary"><div><span>Total</span><strong>${all.length}</strong></div><div><span>Active</span><strong>${cnt(3)}</strong></div><div><span>Needs BI Review</span><strong>${nc} <em style="font-style:normal;font-size:12px;color:var(--warning)">(${npct}%)</em></strong></div><div><span>Draft</span><strong>${cnt(1)}</strong></div></div>`;
   const io=review?'':`<button class="btn sm" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn sm" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
-  const body=summary+`<div class="kpi-toolbar"><input id="kpiSearch" class="search" placeholder="Search KPI by name or code…" value="${esc(APP._ksearch||'')}" oninput="kpiSearch(this.value)">${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
+  const body=summary+`<div class="kpi-toolbar">${searchField('kpiSearch',APP._ksearch,'Search KPI by name or code…','kpiSearch')}${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
   $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
 }
 /* BI-review data set: the BI-owned fields every KPI needs before activation */
@@ -1155,7 +1226,7 @@ const needsBiReview=k=>k[F.kpi.status]!==5 && (k[F.kpi.status]===2 || biMissing(
 const biReviewSet=all=>all.filter(needsBiReview);
 function kpiTableHtml(all,q,review){
   const base=review?biReviewSet(all):all;
-  const list=q?base.filter(k=>nameOf(T.kpi,k).toLowerCase().includes(q)||String(k[F.kpi.code]||'').toLowerCase().includes(q)):base;
+  const list=q?base.filter(k=>matchesQuery(q,nameOf(T.kpi,k),k[F.kpi.code])):base;
   if(review){
     const nc=base.length, npct=all.length?Math.round(nc/all.length*100):0;
     const toMark=all.filter(k=>biMissing(k).length>0 && (k[F.kpi.status]===1||k[F.kpi.status]===4));
@@ -1334,7 +1405,7 @@ async function viewKpiHierarchy(){
     const nodeHtml=all.map(k=>{const id=recId(k),p=pos[id];if(!p)return '';const t=k[F.kpi.ktype],tcls=kpiTreeTypeClass(t),tlabel=CH.kpiType[t]||'Unspecified';const tip=esc(nameOf(T.kpi,k)+(k[F.kpi.code]?'  ·  '+k[F.kpi.code]:'')+(lnm(k,F.kpi.func)?'  ·  '+lnm(k,F.kpi.func):''));return `<button class="hier-node lay${colOf(k)}" data-kpi-id="${id}" title="${tip}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px" onclick="hierNodeClick(event,'${id}')" ondblclick="hierNodeDblClick(event,'${id}')"><div class="hn-top"><span class="kpitree-badge ${tcls}" style="min-width:0;padding:1px 6px">${esc(tlabel)}</span>${statusBadge(fv(k,F.kpi.status))}</div><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||lnm(k,F.kpi.func)||'')}</small></button>`;}).join('');
     const edgeSvg=edges.map(e=>{const s=pos[e.driver],t=pos[e.target];if(!s||!t)return '';
       const sx=s.x+nodeW/2,tx=t.x+nodeW/2;
-      const pos_=e.dir===1, cls=pos_?'edge-pos':'edge-neg', mk=pos_?'url(#ah-pos)':'url(#ah-neg)', col=pos_?'#3f9143':'#c0392b';
+      const pos_=e.dir===1, cls=pos_?'edge-pos':'edge-neg', mk=pos_?'url(#ah-pos)':'url(#ah-neg)', col=pos_?'#10b981':'#ef4444';
       const tip=(pos_?'Positive':'Negative')+' driver · investigation order '+(e.order||'—');
       let d,bx,by;
       if(s.y===t.y){ // same band → short arc dipping just below the row, so adjacent links don't overlap the cards
@@ -1347,14 +1418,14 @@ async function viewKpiHierarchy(){
       return `<g class="hier-edge-group" data-driver="${e.driver}" data-target="${e.target}"><path class="${cls}" marker-end="${mk}" stroke-width="2" d="${d}"><title>${esc(tip)}</title></path>`+
         `<circle cx="${bx}" cy="${by}" r="8.5" fill="${col}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${bx}" y="${by+3}" text-anchor="middle">${e.order||''}</text></g>`;}).join('');
     const svg=`<svg class="hier-edges" width="${W}" height="${H}"><defs>
-      <marker id="ah-pos" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3f9143"/></marker>
-      <marker id="ah-neg" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c0392b"/></marker>
+      <marker id="ah-pos" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#10b981"/></marker>
+      <marker id="ah-neg" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ef4444"/></marker>
       </defs>${edgeSvg}</svg>`;
     const note=!edges.length?`<div class="inline-note">No driver connections yet. Open a KPI → <b>Drivers</b> tab and bind a Driver KPI; the arrow (with its order and ± impact) appears here.</div>`:'';
     const panBar=`<div class="hier-toolbar"><button onclick="hierPan(-260,0)" title="Scroll left">◀</button><button onclick="hierPan(0,-160)" title="Scroll up">▲</button><button onclick="hierPan(0,160)" title="Scroll down">▼</button><button onclick="hierPan(260,0)" title="Scroll right">▶</button><button onclick="hierPanReset()" title="Back to top-left">⤒</button></div>`;
     head(note+panBar+`<div class="hier-wrap" id="hierWrap" onmousedown="hierDragStart(event)" onclick="clearHierFocusIfBackground(event)">
       <div class="hier-graph" style="width:${W}px;height:${H}px">${svg}${rowLabelHtml}${nodeHtml}</div></div>
-      <div class="hier-legend"><span><i style="background:#3f9143"></i>Positive driver</span><span><i style="background:#c0392b"></i>Negative driver</span><span>Arrow points from a driver to the KPI it influences · number = investigation order</span><span>Click a KPI to focus its related chain · double-click to open it</span></div>`);
+      <div class="hier-legend"><span><i style="background:#10b981"></i>Positive driver</span><span><i style="background:#ef4444"></i>Negative driver</span><span>Arrow points from a driver to the KPI it influences · number = investigation order</span><span>Click a KPI to focus its related chain · double-click to open it</span></div>`);
   }catch(e){
     console.error('hierarchy',e);
     head(`<div class="empty">⚠<strong>Could not render the hierarchy</strong><span>${esc((e&&e.message)||'Unexpected error')}. Try the List view.</span></div>`);
@@ -1439,7 +1510,7 @@ async function viewKpi(id){
   ]);
   const st=fv(k,F.kpi.status);
   const biDone=k[F.kpi.src]!=null&&k[F.kpi.dsfact]&&k[F.kpi.region]!=null&&k[F.kpi.level]!=null;
-  const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:#5f7178">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
+  const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:var(--text-muted)">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
   const kEdit=Object.assign({__id:id},k);
   $('#view').innerHTML=`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>
     <div class="record-head"><div><div class="eyebrow">KPI · Layer ${esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
@@ -1460,10 +1531,10 @@ async function viewKpi(id){
         <dt>Tech Owner</dt><dd>${esc(fv(k,F.kpi.tech)||'—')}</dd><dt>Data Owner</dt><dd>${esc(lnm(k,F.kpi.dataowner)||'—')}</dd>
         <dt>Region</dt><dd>${esc(fv(k,F.kpi.region)||'—')}</dd><dt>KPI Level</dt><dd>${esc(fv(k,F.kpi.level)||'—')}</dd>
         <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd><dt>Reviewed</dt><dd>${k[F.kpi.revdate]?fmtDate(k[F.kpi.revdate]):'—'}${k[F.kpi.revcomment]?(' · '+esc(k[F.kpi.revcomment])):''}</dd></dl></div>
-    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir))}</td><td>${d[F.drv.weight]}%</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:#7d8b91">No drivers bound.</p>'}</div>
-    <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:#95a5aa">→</span>'):'<span style="font-size:11px;color:#7d8b91">No path.</span>'}</div></div>
-      <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:#7d8b91">None.</span>'}</div></div>
-    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op))} ${r[F.rul.val]} · ${esc(r[F.rul.dur])}</td><td>${esc(fv(r,F.rul.action))}</td><td>${esc(lnm(r,F.rul.owner))}</td><td>${r[F.rul.due]}d</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:#7d8b91">No decision rules.</p>'}</div>`;
+    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir))}</td><td>${d[F.drv.weight]}%</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
+    <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:var(--text-faint)">→</span>'):'<span style="font-size:11px;color:var(--text-muted)">No path.</span>'}</div></div>
+      <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:var(--text-muted)">None.</span>'}</div></div>
+    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op))} ${r[F.rul.val]} · ${esc(r[F.rul.dur])}</td><td>${esc(fv(r,F.rul.action))}</td><td>${esc(lnm(r,F.rul.owner))}</td><td>${r[F.rul.due]}d</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`;
 }
 function submitKpi(id){confirmModal('Submit for BI Review?','The KPI enters the BI Reviewer queue. BI will complete Source, Data Source, Frequencies, Region and KPI Level, then approve.','Submit',async()=>{
   const cur=await G(T.kpi,id);
@@ -1512,7 +1583,7 @@ async function biApprove(id){
 function biReject(id){
   drawer('Reject KPI','A comment is mandatory on rejection (BRL-BTM-11). The KPI returns to Draft for the author.',
     `<div class="field wide"><span>Reason <b>*</b></span><textarea id="rej"></textarea></div>
-     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn" data-x>Cancel</button><button class="btn danger" onclick="once(this,doKpiReject,'${id}')">Reject → Draft</button></div></div>`);
+     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" onclick="once(this,doKpiReject,'${id}')">Reject → Draft</button></div></div>`);
 }
 async function doKpiReject(id){const c=document.getElementById('rej').value.trim();if(!c){toast('Comment required','',true);return;}const cur=await G(T.kpi,id);if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);return;}const d={};d[F.kpi.status]=1;d[F.kpi.revcomment]=c;d[F.kpi.revdate]=new Date().toISOString();await U(T.kpi,id,d);toast('Rejected','Returned to Draft');closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);}
 
@@ -1697,58 +1768,6 @@ async function saveKpi(){
 }
 
 /* ============================================================================
-   ORGANIZATION (read-only views over live OD tables)
-   ============================================================================ */
-async function viewOrg(){
-  loading();
-  const [depts,funcs,roles]=await Promise.all([L(T.dept,{select:PRIMARY[T.dept],orderby:PRIMARY[T.dept]}),L(T.func,{select:`${PRIMARY[T.func]},_${F.funcDept}_value`}),L(T.role,{orderby:PRIMARY[T.role]})]);
-  const funcIds=new Set(funcs.map(recId));
-  const roleFuncId=r=>{for(const k in r){if(k.slice(-6)==='_value'&&k.indexOf('@')<0){const v=r[k];if(v&&funcIds.has(v))return v;}}return '';};
-  const rolesOf=fid=>roles.filter(r=>roleFuncId(r)===fid);
-  const flt=APP._orgflt||'all';
-  let ds=depts; if(APP.ctx.dept) ds=ds.filter(d=>recId(d)===APP.ctx.dept);
-  const matchFunc=f=>{if(APP.ctx.func&&recId(f)!==APP.ctx.func)return false;const n=rolesOf(recId(f)).length;if(flt==='has')return n>0;if(flt==='none')return n===0;return true;};
-  const tree=ds.map(d=>{const did=recId(d);
-    const fs=funcs.filter(f=>lid(f,F.funcDept)===did).filter(matchFunc);
-    if((APP.ctx.func||flt!=='all')&&!fs.length)return '';
-    return `<div class="surface" style="margin-bottom:12px"><h3>${esc(nameOf(T.dept,d))}</h3>`+
-      (fs.length?fs.map(f=>{const rs=rolesOf(recId(f));
-        return `<div style="margin:8px 0 8px 2px"><strong style="font-size:12.5px;color:var(--primary-dark)">${esc(nameOf(T.func,f))}</strong> <span class="badge ${rs.length?'teal':'grey'}" style="margin-left:6px"><i></i>${rs.length} role${rs.length===1?'':'s'}</span>
-          <div style="margin:6px 0 0 14px">${rs.map(r=>`<div style="font-size:11.5px;padding:3px 0;color:var(--text-secondary)">• ${esc(nameOf(T.role,r))}</div>`).join('')||'<span style="font-size:10.5px;color:var(--text-muted)">no roles assigned</span>'}</div></div>`;}).join(''):'<span style="font-size:10.5px;color:var(--text-muted);margin-left:2px">no functions match this filter</span>')+`</div>`;}).filter(Boolean).join('');
-  const bar=`<div class="filterbar"><div class="view-toggle"><button class="${flt==='all'?'active':''}" onclick="APP._orgflt='all';viewOrg()">All functions</button><button class="${flt==='has'?'active':''}" onclick="APP._orgflt='has';viewOrg()">Has roles</button><button class="${flt==='none'?'active':''}" onclick="APP._orgflt='none';viewOrg()">No roles</button></div><span style="font-size:11.5px;color:var(--text-muted)">Scoped by Department &amp; Function in the context bar · filter functions by whether they have roles</span></div>`;
-  $('#view').innerHTML=pageHead('Organization · OD Slice','Org Chart','Department → Function → Role, scoped by the context bar.','')+bar+(tree||`<div class="empty">▦<strong>No organization records in scope</strong><span>Adjust the context bar or the filter.</span></div>`);
-}
-async function viewJd(){
-  if(!_jdCache.roles){
-    loading();
-    const [roles,funcs]=await Promise.all([L(T.role,{orderby:PRIMARY[T.role]}),L(T.func,{select:`${PRIMARY[T.func]},_${F.funcDept}_value`})]);
-    _jdCache.roles=roles;_jdCache.funcs=funcs;
-  }
-  const search=`<div class="filterbar"><input id="jdSearch" class="search" placeholder="Search role or function…" value="${esc(APP._jdsearch||'')}" oninput="jdSearch(this.value)"><span style="font-size:11.5px;color:var(--text-muted)">One Active JD per role · scoped by Department &amp; Function from the context bar</span></div>`;
-  $('#view').innerHTML=pageHead('Organization · OD Slice','JD Library','Job Descriptions per role, scoped by the context bar.','')+search+`<div id="jd-body">${jdTableHtml((APP._jdsearch||'').trim().toLowerCase())}</div>`;
-}
-function jdTableHtml(q){
-  const roles=_jdCache.roles||[],funcs=_jdCache.funcs||[];
-  const funcIds=new Set(funcs.map(recId));
-  const funcOf=r=>{for(const k in r){if(k.slice(-6)==='_value'&&k.indexOf('@')<0){const v=r[k];if(v&&funcIds.has(v))return funcs.find(f=>recId(f)===v);}}return null;};
-  const funcDeptOf=r=>{const f=funcOf(r);return f?lid(f,F.funcDept):'';};
-  let rs=roles.map(r=>({r,f:funcOf(r)}));
-  if(APP.ctx.func)rs=rs.filter(x=>x.f&&recId(x.f)===APP.ctx.func);
-  else if(APP.ctx.dept)rs=rs.filter(x=>funcDeptOf(x.r)===APP.ctx.dept);
-  if(q)rs=rs.filter(x=>nameOf(T.role,x.r).toLowerCase().includes(q)||(x.f?nameOf(T.func,x.f):'').toLowerCase().includes(q));
-  return rs.length?`<div class="table-wrap"><table><thead><tr><th>Role</th><th>Function</th><th>Job Description</th></tr></thead><tbody>`+
-    rs.map(x=>`<tr><td><strong>${esc(nameOf(T.role,x.r))}</strong></td><td>${esc(x.f?nameOf(T.func,x.f):'—')}</td><td><span class="badge grey"><i></i>Authored in OD module</span></td></tr>`).join('')+
-    `</tbody></table><div class="table-foot">${rs.length} role(s) in scope. JD authoring (9-tab) and the BT Lead → Dept Head → HRBP approval chain live in the Organization Design module.</div></div>`:`<div class="empty">▦<strong>No roles in scope</strong><span>Adjust the context bar or search.</span></div>`;
-}
-function jdSearch(v){APP._jdsearch=v;const el=document.getElementById('jd-body');if(el)el.innerHTML=jdTableHtml((v||'').trim().toLowerCase());}
-async function viewCr(){
-  loading();
-  $('#view').innerHTML=pageHead('Organization · OD Slice','Change Requests','Routing by type — Structure: BT→Dept Head. JD: BT→Dept Head→HRBP. Specialization: BT→HRBP (skips Dept Head).','')+
-    `<div class="banner">ℹ Organization-Design Change Requests (Role / JD / Specialization) are governed by the OD module. Process Change Requests live on each Process record under its Change Requests tab.</div>
-     <div class="empty">Connect the OD Change Request table to list records here.</div>`;
-}
-
-/* ============================================================================
    1 · SETUP — KPI Catalogue / Driver Bindings / Org Linkage
    Region (crd04_regions) and Business Unit (the native businessunit table) are independent,
    flat lookups — a KPI links to Region via strategy_region and to Business Unit via the OOB
@@ -1771,6 +1790,7 @@ async function setSuRegion(v){
   _activeNav='';
   render();   // reflect the Region change immediately; the BU list catches up right after
   await ensureBuForRegion();
+  if((APP._suRegion||'')!==(v||''))return;
   // If the currently-picked Business Unit isn't in the freshly-fetched, Region-scoped list, drop
   // it — otherwise the BU dropdown would show a selected value no longer even in its own options.
   if(APP._suBu && _buByRegion.rows && !_buByRegion.rows.some(u=>recId(u)===APP._suBu)) APP._suBu='';
@@ -1835,7 +1855,7 @@ function orgKpiModal(){
     <div class="field"><span>Name <b>*</b></span><input id="ok_name" maxlength="200" placeholder="Name"></div>
     <div class="field" id="ok_region_row"><span>Region</span><select id="ok_region"><option value="">Select...</option>${(CACHE.region||[]).map(r=>`<option value="${recId(r)}" ${APP._suRegion===recId(r)?'selected':''}>${esc(nameOf(T.region,r))}</option>`).join('')}</select></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-      <button class="btn" data-x>Cancel</button>
+      <button class="btn ghost" data-x>Cancel</button>
       <button class="btn primary" onclick="orgKpiCreate()">Create</button>
     </div>
   </div>`;
@@ -1967,7 +1987,7 @@ function setupBindAddModal(){
       <div class="field wide"><span>Investigation Order <b>*</b></span><input id="sb_order" type="number"></div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-      <button class="btn" data-x>Cancel</button>
+      <button class="btn ghost" data-x>Cancel</button>
       <button class="btn primary" onclick="setupBindAdd()">Create Binding</button>
     </div>
   </div>`;
@@ -2247,7 +2267,7 @@ function orgLinkAddModal(kind){
     ${buField}
     ${numFields}
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-      <button class="btn" data-x>Cancel</button>
+      <button class="btn ghost" data-x>Cancel</button>
       <button class="btn primary" onclick="orgLinkAdd('${kind}')">Create Link</button>
     </div>
   </div>`;
@@ -2413,14 +2433,10 @@ const ROUTES=[
   [/^#\/processes$/,()=>{shellFor('processes');viewProcesses();}],
   [/^#\/kpis\/hierarchy$/,()=>{APP._kview='hierarchy';shellFor('kpis');viewKpis();}],
   [/^#\/kpis\/(.+)$/,m=>{shellFor('kpis');viewKpi(m[1]);}],
-  [/^#\/kpis$/,()=>{shellFor('kpis');viewKpis();}],
-  [/^#\/entities$/,()=>{shellFor('entities');viewEntities();}],
-  [/^#\/org$/,()=>{shellFor('org');viewOrg();}],
-  [/^#\/jd$/,()=>{shellFor('jd');viewJd();}],
-  [/^#\/cr$/,()=>{shellFor('cr');viewCr();}]
+  [/^#\/kpis$/,()=>{shellFor('kpis');viewKpis();}]
 ];
 let _activeNav='';
-function shellFor(active){ if(!HAS){root().innerHTML=shell(active);$('#view').innerHTML=notConnected();_activeNav='__nc';return false;} if(_activeNav!==active||!$('#view')){_activeNav=active;root().innerHTML=shell(active);} return true; }
+function shellFor(active){ if(!HAS){root().innerHTML=shell(active);$('#view').innerHTML=notConnected();_activeNav='__nc';return false;} if(_activeNav!==active||!$('#view')){_activeNav=active;if((PAGE_SCOPE[active]||{}).required)ensureSetupScope();root().innerHTML=shell(active);} return true; }
 function render(){ if(!HAS){ root().innerHTML=shell(_activeNav&&_activeNav!=='__nc'?_activeNav:'setupKpis'); const v=$('#view'); if(v)v.innerHTML=notConnected(); return; } const h=location.hash||'#/setup/kpis'; for(const [re,fn] of ROUTES){const mm=h.match(re);if(mm){fn(mm);return;}} go('#/setup/kpis'); }
 window.addEventListener('hashchange',render);
 _dispose.push(function(){window.removeEventListener('hashchange',render);});
@@ -2432,45 +2448,30 @@ async function viewSnapshot(sid){
      <h4 style="margin:14px 0 6px">KPIs</h4><pre class="snap-json">${pretty(sn[F.snap.kpis])}</pre>
      <h4 style="margin:14px 0 6px">Roles</h4><pre class="snap-json">${pretty(sn[F.snap.roles])}</pre>`, true);
 }
-/* Live refresh: pick up other users' changes without a manual reload (skips while a drawer is open or a field is focused) */
-function liveRefresh(){
-  if(!HAS||document.hidden)return;
-  if(document.querySelector('.overlay'))return;
-  const ae=document.activeElement;if(ae&&/^(INPUT|TEXTAREA)$/.test(ae.tagName))return;
-  const y=window.scrollY||0;
-  bustListCaches();_kpiCache.key=null;_procCache.key=null;
-  render();
-  setTimeout(function(){try{window.scrollTo(0,y);}catch(e){}},150);
-}
-let _liveTimer=null;
-function startLive(){
-  // no periodic polling — refresh only when the user returns to the app (silent); every action already re-renders
-  const onVis=function(){if(!document.hidden)liveRefresh();};
-  document.addEventListener('visibilitychange',onVis);
-  window.addEventListener('focus',liveRefresh);
-  _dispose.push(function(){document.removeEventListener('visibilitychange',onVis);window.removeEventListener('focus',liveRefresh);});
-}
+/* Tab switches fire visibilitychange and window focus. Reloading on those events
+   cleared the lists already fetched and painted "Loading…" again. Leave the data
+   on screen; a filter change or a save still refetches. */
+function startLive(){}
 
-function loadUser(){ try{const g=host.user();APP.user=g.userName;APP.userId=String(g.userId||'').replace(/[{}]/g,'');}catch(e){APP.user='';} }
+function loadUser(){ try{const g=host.user();APP.user=g.userName||'';APP.userId=String(g.userId||'').replace(/[{}]/g,'');APP.userMail=g.userMail||'';}catch(e){APP.user='';APP.userId='';APP.userMail='';} }
 
-/* parent model-driven nav override (hide PowerApps sitemap/command bar, full-width, keep scroll) */
+/* Keep the Andalusia Pulse sitemap visible. Remove the hide rule if an older session injected it. */
 function installParentModelDrivenNavHide(){
-  var STYLE_ID='comp-hide-md-sitemap-nav';
-  var CSS='\n/* hide model-driven left nav (sitemap) in parent shell */\n'+
-    '[data-fast-block-root="sitemap"],\n[data-id="navbar-container"],\nbutton[data-lp-id="sitemap-launcher"],\n#siteMapPanelBodyDiv {\n'+
-    '  display:none !important;visibility:hidden !important;width:0 !important;max-width:0 !important;min-width:0 !important;overflow:hidden !important;margin:0 !important;padding:0 !important;border:none !important;pointer-events:none !important;\n}\n'+
-    'div.flexbox:has(> [data-id="navbar-container"]) {\n  flex:0 0 0 !important;flex-basis:0 !important;width:0 !important;min-width:0 !important;max-width:0 !important;overflow:hidden !important;margin:0 !important;padding:0 !important;border:none !important;\n}\n'+
-    '#mainContent {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:100% !important;align-self:stretch !important;\n}\n'+
-    '#panels {\n  flex:1 1 auto !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:100% !important;\n}\n'+
-    '#mainContent [role="main"] {\n  flex:1 1 auto !important;min-width:0 !important;min-height:0 !important;width:100% !important;\n}\n'+
-    'div.webkitScroll.flexbox {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;min-height:0 !important;width:100% !important;max-width:none !important;display:flex !important;flex-direction:column !important;\n}\n'+
-    '[data-lp-id^="MscrmControls.WebResource"] {\n  flex:1 1 auto !important;flex-grow:1 !important;min-width:0 !important;width:100% !important;max-width:none !important;\n}\n'+
-    'iframe[id^="FullPageWebResource"] {\n  flex:1 1 auto !important;flex-grow:1 !important;width:100% !important;min-width:0 !important;min-height:0 !important;height:100% !important;border:0 !important;\n}\n';
-  function ensure(){try{if(window.parent===window)return;var doc=window.parent.document;var st=doc.getElementById(STYLE_ID);if(!st){st=doc.createElement('style');st.id=STYLE_ID;(doc.head||doc.documentElement).appendChild(st);}st.textContent=CSS;}catch(e){}}
-  function collapseNavRail(){try{if(window.parent===window)return;var doc=window.parent.document;var nav=doc.querySelector('[data-id="navbar-container"]');if(!nav)return;var node=nav.parentElement;for(var i=0;i<10&&node;i++){if(node.nodeType===1&&node.classList&&node.classList.contains('flexbox')){['flex','flex-basis','width','min-width','max-width'].forEach(function(p){node.style.setProperty(p,p==='flex'?'0 0 0px':'0','important');});node.style.setProperty('overflow','hidden','important');break;}node=node.parentElement;}}catch(e){}}
-  var tm=null;function sched(){if(tm)clearTimeout(tm);tm=setTimeout(function(){tm=null;collapseNavRail();},150);}
-  ensure();collapseNavRail();
-  try{if(window.parent!==window){var doc=window.parent.document;if(doc.head)new MutationObserver(ensure).observe(doc.head,{childList:true});if(doc.body)new MutationObserver(sched).observe(doc.body,{childList:true,subtree:true});}}catch(e){}
+  try{
+    if(window.parent===window)return;
+    var doc=window.parent.document;
+    var st=doc.getElementById('comp-hide-md-sitemap-nav');
+    if(st&&st.parentNode)st.parentNode.removeChild(st);
+    var nav=doc.querySelector('[data-id="navbar-container"]');
+    var node=nav&&nav.parentElement;
+    for(var i=0;i<10&&node;i++){
+      if(node.nodeType===1&&node.classList&&node.classList.contains('flexbox')){
+        ['flex','flex-basis','width','min-width','max-width','overflow','margin','padding','border'].forEach(function(p){node.style.removeProperty(p);});
+        break;
+      }
+      node=node.parentElement;
+    }
+  }catch(e){}
 }
 
 async function boot(){
@@ -2483,8 +2484,12 @@ async function boot(){
     HAS=true;
   }catch(e){ HAS=false; }
   if(_disposed)return;
-  const tag=document.getElementById('env-tag'); if(tag)tag.textContent=HAS?'Live · Dataverse':'Not connected — open in the Power Apps player';
-  if(HAS){ loadUser(); try{ await metaBootstrap(); }catch(e){ console.error('metaBootstrap',e); toast('Schema lookup failed',(e&&e.message)||'metadata',true); } try{await loadRefs();}catch(e){} }
+  const tag=document.getElementById('env-tag');
+  if(tag){
+    tag.hidden=!!HAS;
+    tag.textContent=HAS?'':'Not connected — open in the Power Apps player';
+  }
+  if(HAS){ loadUser(); restoreNavOpen(); try{ await metaBootstrap(); }catch(e){ console.error('metaBootstrap',e); toast('Schema lookup failed',(e&&e.message)||'metadata',true); } try{await loadRefs();}catch(e){} }
   if(_disposed)return;
   if(!location.hash)location.hash='#/setup/kpis';
   render();
@@ -2515,6 +2520,7 @@ async function boot(){
     try{bind("mainProcOpts", mainProcOpts);}catch(e){}
     try{bind("searchableSelect", searchableSelect);}catch(e){}
     try{bind("ssFilter", ssFilter);}catch(e){}
+    try{bind("ssKey", ssKey);}catch(e){}
     try{bind("ssPick", ssPick);}catch(e){}
     try{bind("ssHide", ssHide);}catch(e){}
     try{bind("cmbPortal", cmbPortal);}catch(e){}
@@ -2567,6 +2573,7 @@ async function boot(){
     try{bind("pageHead", pageHead);}catch(e){}
     try{bind("notConnected", notConnected);}catch(e){}
     try{bind("shell", shell);}catch(e){}
+    try{bind("toggleNav", toggleNav);}catch(e){}
     try{bind("setCtx", setCtx);}catch(e){}
     try{bind("ctxFilter", ctxFilter);}catch(e){}
     try{bind("viewProcesses", viewProcesses);}catch(e){}
@@ -2593,12 +2600,6 @@ async function boot(){
     try{bind("relatedDrawer", relatedDrawer);}catch(e){}
     try{bind("saveRelated", saveRelated);}catch(e){}
     try{bind("delRelatedEntity", delRelatedEntity);}catch(e){}
-    try{bind("viewEntities", viewEntities);}catch(e){}
-    try{bind("entTableHtml", entTableHtml);}catch(e){}
-    try{bind("entSearch", entSearch);}catch(e){}
-    try{bind("entityDrawer", entityDrawer);}catch(e){}
-    try{bind("saveEntity", saveEntity);}catch(e){}
-    try{bind("delEntity", delEntity);}catch(e){}
     try{bind("addWorkflowDrawer", addWorkflowDrawer);}catch(e){}
     try{bind("saveWorkflowLink", saveWorkflowLink);}catch(e){}
     try{bind("unlinkWorkflow", unlinkWorkflow);}catch(e){}
@@ -2652,11 +2653,6 @@ async function boot(){
     try{bind("rebuildKpi", rebuildKpi);}catch(e){}
     try{bind("gotoReqTab", gotoReqTab);}catch(e){}
     try{bind("saveKpi", saveKpi);}catch(e){}
-    try{bind("viewOrg", viewOrg);}catch(e){}
-    try{bind("viewJd", viewJd);}catch(e){}
-    try{bind("jdTableHtml", jdTableHtml);}catch(e){}
-    try{bind("jdSearch", jdSearch);}catch(e){}
-    try{bind("viewCr", viewCr);}catch(e){}
     try{bind("ensureSetupScope", ensureSetupScope);}catch(e){}
     try{bind("setSuRegion", setSuRegion);}catch(e){}
     try{bind("setSuBu", setSuBu);}catch(e){}
@@ -2701,7 +2697,6 @@ async function boot(){
     try{bind("shellFor", shellFor);}catch(e){}
     try{bind("render", render);}catch(e){}
     try{bind("viewSnapshot", viewSnapshot);}catch(e){}
-    try{bind("liveRefresh", liveRefresh);}catch(e){}
     try{bind("startLive", startLive);}catch(e){}
     try{bind("loadUser", loadUser);}catch(e){}
     try{bind("installParentModelDrivenNavHide", installParentModelDrivenNavHide);}catch(e){}

@@ -75,7 +75,7 @@ function attrType(a) {
 }
 
 export function createDataverseHost() {
-  let user = { userName: '', userId: '' };
+  let user = { userName: '', userId: '', userMail: '' };
   const metaCache = new Map();
 
   async function entityMeta(logical, schema) {
@@ -102,8 +102,9 @@ export function createDataverseHost() {
       const ctx = await getContext();
       const u = (ctx && ctx.user) || {};
       user = {
-        userName: u.fullName || u.userPrincipalName || '',
-        userId: String(u.systemUserId || '').replace(/[{}]/g, ''),
+        userName: u.fullName || u.displayName || u.name || u.userPrincipalName || '',
+        userId: String(u.systemUserId || u.objectId || u.aadObjectId || u.id || '').replace(/[{}]/g, ''),
+        userMail: u.userPrincipalName || u.email || '',
       };
     },
     user() {

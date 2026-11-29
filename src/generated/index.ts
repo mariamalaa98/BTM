@@ -22,6 +22,7 @@ export * as Cr603_chklst_departmentsesModel from './models/Cr603_chklst_departme
 export * as Cr603_sectionsesModel from './models/Cr603_sectionsesModel';
 export * as Crd04_regionsesModel from './models/Crd04_regionsesModel';
 export * as Hr_functionsModel from './models/Hr_functionsModel';
+export * as MicrosoftDataverseModel from './models/MicrosoftDataverseModel';
 export * as Pm_orgoutcomeachievmentsModel from './models/Pm_orgoutcomeachievmentsModel';
 export * as Pm_orgoutcomesModel from './models/Pm_orgoutcomesModel';
 export * as Pm_orgoutputachievmentsModel from './models/Pm_orgoutputachievmentsModel';
@@ -51,6 +52,7 @@ export * from './services/Cr603_chklst_departmentsesService';
 export * from './services/Cr603_sectionsesService';
 export * from './services/Crd04_regionsesService';
 export * from './services/Hr_functionsService';
+export * from './services/MicrosoftDataverseService';
 export * from './services/Pm_orgoutcomeachievmentsService';
 export * from './services/Pm_orgoutcomesService';
 export * from './services/Pm_orgoutputachievmentsService';
