@@ -222,14 +222,34 @@ async function loadRefs(){
   bustListCaches();   // underlying records changed → force list views to refetch once
 }
 const deptNameOf=id=>{const d=(CACHE.dept||[]).find(x=>recId(x)===id);return d?nameOf(T.dept,d):'';};
-/* List datasets are fetched once per context and reused; typing filters them in memory (no refetch) */
-let _kpiCache={key:null,rows:null};
-let _procCache={key:null,proc:null,pcrs:null};
+/* List datasets are fetched once per context and reused; typing filters them in memory (no refetch).
+   Each scope is kept, so clearing a filter paints the list already downloaded instead of asking Dataverse again. */
+let _kpiCache={key:null,rows:null,gen:0};
+let _procCache={key:null,proc:null,pcrs:null,gen:0};
 let _entCache={rows:null,use:null};
 let _wfCache={rows:null,use:null};
-let _kcatCache={key:null,rows:null};
-let _bindCache={key:null,kpis:null,bindings:null};
-function bustListCaches(){_kpiCache.key=null;_procCache.key=null;_entCache.rows=null;_wfCache.rows=null;_kcatCache.key=null;_bindCache.key=null;}
+let _kcatCache={key:null,rows:null,gen:0};
+let _bindCache={key:null,kpis:null,bindings:null,gen:0};
+function memoRemember(store,key){
+  if(!store.memo)store.memo=new Map();
+  const snap={};
+  Object.keys(store).forEach(function(k){ if(k!=='memo'&&k!=='gen'&&k!=='key') snap[k]=store[k]; });
+  store.memo.set(key,snap);
+  while(store.memo.size>12) store.memo.delete(store.memo.keys().next().value);
+  store.key=key;
+}
+function memoRecall(store,key){
+  const snap=store.memo&&store.memo.get(key);
+  if(!snap) return false;
+  Object.keys(snap).forEach(function(k){ store[k]=snap[k]; });
+  store.key=key;
+  return true;
+}
+function memoForget(store){
+  if(store&&store.memo) store.memo.clear();
+  if(store) store.key=null;
+}
+function bustListCaches(){memoForget(_kpiCache);memoForget(_procCache);memoForget(_kcatCache);memoForget(_bindCache);_entCache.rows=null;_wfCache.rows=null;}
 const refName=(entity,id)=>{const r=(CACHE[cacheKey(entity)]||[]).find(x=>recId(x)===id);return r?nameOf(entity,r):'';};
 /* Process pickers: filter by dept/func, label with Main/Sub */
 const procSeqOf=p=>{const s=p[F.proc.seq];return (s==null||s==='')?9999:+s;};
@@ -373,6 +393,17 @@ function cmbApplyTyped(sel,input){
   const winner=cmbWinner(cmbRank(sel,typed));
   if(winner)cmbChoose(sel,input,winner.i);else cmbSync(sel,input);
 }
+/* Backspace/Delete on the saved value clears the filter now, the same as the × button.
+   A field with no blank option (a Setup screen's required Department or Function) only
+   clears the text so a new search can be typed; blur puts the required value back. */
+function cmbClearOnErase(sel,input){
+  const blank=cmbBlankIndex(sel);
+  if(blank>=0){cmbChoose(sel,input,blank);return true;}
+  input.value='';
+  delete input.dataset.pristine;
+  cmbDraw(sel,input,'');
+  return false;
+}
 /* Upgrade every native <select> into a searchable combo (keeps the real <select> for value reads + onchange) */
 function buildCombo(sel){
   if(!sel||sel.getAttribute('data-enh')||sel.disabled||sel.multiple)return;
@@ -398,11 +429,18 @@ function buildCombo(sel){
   // A second click on an already-focused field does not re-fire focus, so click reopens the list.
   // While the field still shows the saved value, the list stays the full set — typing replaces it.
   input.addEventListener('click',function(){cmbDraw(sel,input,liveQuery());});
-  input.addEventListener('input',function(){delete input.dataset.pristine;cmbDraw(sel,input,input.value);});
+  input.addEventListener('input',function(){
+    delete input.dataset.pristine;
+    if(!(input.value||'').trim()){cmbClearOnErase(sel,input);return;}
+    cmbDraw(sel,input,input.value);
+  });
   input.addEventListener('keydown',function(e){
     if(e.key==='Escape'){delete input.dataset.pristine;cmbHide();cmbSync(sel,input);input.blur();return;}
-    if((e.key==='Backspace'||e.key==='Delete')&&input.dataset.pristine&&!(input.selectionStart===0&&input.selectionEnd===input.value.length)){
-      e.preventDefault();input.value='';delete input.dataset.pristine;cmbDraw(sel,input,'');return;
+    if(e.key==='Backspace'||e.key==='Delete'){
+      const value=input.value||'';
+      const allSelected=value.length>0&&input.selectionStart===0&&input.selectionEnd===value.length;
+      // Focus selects the saved label. Backspace must drop that filter, not delete one letter and then put the label back.
+      if(input.dataset.pristine||allSelected){e.preventDefault();cmbClearOnErase(sel,input);return;}
     }
     if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!_cmbActive||_cmbActive.input!==input)cmbDraw(sel,input,liveQuery());cmbMove(e.key==='ArrowDown'?1:-1);return;}
     if(e.key==='Enter'){e.preventDefault();if(_cmbActive&&_cmbActive.input===input&&_cmbActive.hi>=0&&_cmbActive.shown[_cmbActive.hi])cmbChoose(sel,input,_cmbActive.shown[_cmbActive.hi].i);else cmbApplyTyped(sel,input);}
@@ -767,7 +805,8 @@ const NAV=[
   {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]}
 ];
 /* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
-   queries; required = the page always runs on one concrete Department + Function (ensureSetupScope). */
+   queries; required = the page always runs on one concrete Department + Function (ensureSetupScope).
+   Each page keeps its own values. Choosing or clearing a filter never changes another page. */
 const PAGE_SCOPE={
   setupKpis:{orgScope:true,required:true},
   setupBind:{orgScope:false,required:true},
@@ -775,6 +814,27 @@ const PAGE_SCOPE={
   processes:{orgScope:false,required:false},
   kpis:{orgScope:false,required:false}
 };
+const _pageScopes={};
+function blankScope(){return {dept:'',func:'',region:'',bu:''};}
+function scopeBucket(page){
+  if(!page||!PAGE_SCOPE[page])return null;
+  if(!_pageScopes[page])_pageScopes[page]=blankScope();
+  return _pageScopes[page];
+}
+function persistScope(page){
+  const s=scopeBucket(page); if(!s)return;
+  s.dept=APP.ctx.dept||'';
+  s.func=APP.ctx.func||'';
+  s.region=APP._suRegion||'';
+  s.bu=APP._suBu||'';
+}
+function applyScope(page){
+  const s=scopeBucket(page)||blankScope();
+  APP.ctx.dept=s.dept;
+  APP.ctx.func=s.func;
+  APP._suRegion=s.region;
+  APP._suBu=s.bu;
+}
 function navPrefKey(){ return 'btm.navOpen.'+(APP.userId||'signed-out'); }
 function restoreNavOpen(){
   APP._navOpen=true;
@@ -822,7 +882,8 @@ function setCtx(k,v){
   if(k==='dept')APP.ctx.func='';
   // A Function belongs to exactly one Department, so picking it first fills that Department in.
   if(k==='func'&&v&&!APP.ctx.dept){const f=(CACHE.func||[]).find(x=>recId(x)===v);if(f&&lid(f,F.funcDept))APP.ctx.dept=lid(f,F.funcDept);}
-  _activeNav='';render();
+  persistScope(_activeNav);
+  _forceShell=true;render();
 }
 function ctxFilter(){const c=[];if(APP.ctx.dept)c.push(`_${F.proc.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.proc.func}_value eq ${APP.ctx.func}`);return c.join(' and ');}
 
@@ -831,15 +892,18 @@ function ctxFilter(){const c=[];if(APP.ctx.dept)c.push(`_${F.proc.dept}_value eq
    ============================================================================ */
 async function viewProcesses(){
   const key=(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
-  if(_procCache.key!==key){
+  const gen=++_procCache.gen;
+  if(!memoRecall(_procCache,key)){
     loading();
     const filter=ctxFilter();
     const [proc,pcrs]=await Promise.all([
       L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.parent}_value,_${F.proc.dept}_value,_${F.proc.func}_value,${F.proc.sector},${F.proc.status},${F.proc.seq},${F.proc.cova},${F.proc.covw},${F.proc.covre},${F.proc.covpo},${F.proc.covk}`,filter:filter||undefined,orderby:PRIMARY[T.process]}),
       L(T.pcr,{filter:`${F.pcr.status} eq 1`})
     ]);
-    _procCache.proc=proc;_procCache.pcrs=pcrs;_procCache.key=key;
+    if(_procCache.gen!==gen)return;
+    _procCache.proc=proc;_procCache.pcrs=pcrs;memoRemember(_procCache,key);
   }
+  if(_procCache.gen!==gen)return;
   const allProc=_procCache.proc||[];
   const pendingIds=new Set((_procCache.pcrs||[]).map(c=>lid(c,F.pcr.process)));
   const ptab=APP._proctab||'all';
@@ -1199,16 +1263,18 @@ async function viewKpis(){
     return;
   }
   const key=(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
-  if(_kpiCache.key!==key){
+  const gen=++_kpiCache.gen;
+  if(!memoRecall(_kpiCache,key)){
     loading();
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     const [rows,drv]=await Promise.all([
       L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.pol},${F.kpi.status},_${F.kpi.process}_value,_${F.kpi.func}_value,${F.kpi.src},${F.kpi.dsfact},${F.kpi.ref},${F.kpi.mfreq},${F.kpi.tech},${F.kpi.region},${F.kpi.level}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
     ]);
-    _kpiCache.rows=rows;_kpiCache.drv=drv;
-    _kpiCache.key=key;
+    if(_kpiCache.gen!==gen)return;
+    _kpiCache.rows=rows;_kpiCache.drv=drv;memoRemember(_kpiCache,key);
   }
+  if(_kpiCache.gen!==gen)return;
   const all=_kpiCache.rows||[];
   const cnt=v=>all.filter(k=>k[F.kpi.status]===v).length;
   const need=biReviewSet(all); const nc=need.length; const npct=all.length?Math.round(nc/all.length*100):0;
@@ -1329,7 +1395,7 @@ async function markAllPendingBi(){
         await new Promise(r=>setTimeout(r,0));
       }
     }finally{
-      BUSY=false;_kpiCache.key=null;
+      BUSY=false;memoForget(_kpiCache);
       finishImportProgress({created:0,updated,skipped:0,failed,done,total:targets.length,cancelled:IMPORT_CANCEL,errors});
       await loadRefs();
       toast(IMPORT_CANCEL?'Stopped':'Done',updated+' marked Pending BI Review'+(failed?` · ${failed} failed`:''),failed>0);
@@ -1773,31 +1839,59 @@ async function saveKpi(){
    flat lookups — a KPI links to Region via strategy_region and to Business Unit via the OOB
    owningbusinessunit field. Department + Function reuse the same APP.ctx used by the rest of the app.
    ============================================================================ */
-/* Region/Business Unit/Department/Function all live as chips in the global topbar (shell()) now.
-   This just guarantees Department + Function resolve to a concrete selection when a Setup screen
-   is entered, the same way the topbar ctx-bar already behaves for Department + Function elsewhere. */
+/* Department + Function on a Setup screen must be one concrete pair. Defaults apply only to the
+   page that is open, and a late response from a page you already left cannot refill this one. */
 function ensureSetupScope(){
+  if(!(PAGE_SCOPE[_activeNav]||{}).required) return;
   if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=recId(CACHE.dept[0]);
   const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
   if(!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+  persistScope(_activeNav);
+}
+function refillBuSelect(regionId){
+  cmbHide();
+  const sel=document.getElementById('ctxBu'); if(!sel)return;
+  const list=(_buByRegion.key===regionId && _buByRegion.rows)?_buByRegion.rows:(CACHE.bu||[]);
+  const cur=APP._suBu||'';
+  sel.innerHTML='<option value="">All business units</option>'+list.map(u=>{const id=recId(u);return `<option value="${id}" ${cur===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('');
+  sel.removeAttribute('data-enh'); sel.style.display='';
+  const wrap=sel.closest&&sel.closest('.cmb');
+  if(wrap&&wrap.parentNode){wrap.parentNode.insertBefore(sel,wrap);wrap.remove();}
+  enhanceSelects(sel.parentNode);
+}
+/* The Business Unit list follows this page's Region only. A fetch for a Region you have since
+   left, or a different page, must not clear the Business Unit now on screen. */
+function refreshPageBuList(active){
+  if(!HAS||!(PAGE_SCOPE[active]||{}).orgScope) return;
+  const regionId=APP._suRegion||'';
+  if(_buByRegion.key===regionId) return;
+  const gen=++_buRefreshGen;
+  ensureBuForRegion().then(function(){
+    if(gen!==_buRefreshGen||_activeNav!==active) return;
+    if((APP._suRegion||'')!==regionId) return;
+    if(APP._suBu && _buByRegion.rows && !_buByRegion.rows.some(u=>recId(u)===APP._suBu)){
+      APP._suBu='';
+      persistScope(active);
+      _forceShell=true;
+      render();
+      return;
+    }
+    if(_buByRegion.rows) refillBuSelect(regionId);
+  });
 }
 async function setSuRegion(v){
+  const page=_activeNav;
   APP._suRegion=v;
-  // shellFor() only rebuilds the top bar's own HTML (where the BU <select>'s options live) when
-  // the active screen id changes — resetting _activeNav forces that rebuild on every call, the
-  // same trick setCtx() already uses for Department → Function. Without this, ensureBuForRegion()
-  // correctly refetches the Region-scoped list, but the dropdown never actually shows it.
-  _activeNav='';
-  render();   // reflect the Region change immediately; the BU list catches up right after
-  await ensureBuForRegion();
-  if((APP._suRegion||'')!==(v||''))return;
-  // If the currently-picked Business Unit isn't in the freshly-fetched, Region-scoped list, drop
-  // it — otherwise the BU dropdown would show a selected value no longer even in its own options.
-  if(APP._suBu && _buByRegion.rows && !_buByRegion.rows.some(u=>recId(u)===APP._suBu)) APP._suBu='';
-  _activeNav='';
+  persistScope(page);
+  _forceShell=true;
   render();
 }
-function setSuBu(v){APP._suBu=v;_activeNav='';render();}
+function setSuBu(v){
+  APP._suBu=v;
+  persistScope(_activeNav);
+  _forceShell=true;
+  render();
+}
 /* KPI rows in scope, further narrowed by the selected Region and/or Business Unit (independent, optional filters) */
 function setupKpiRows(){
   return _kcatCache.rows||[];
@@ -1805,14 +1899,14 @@ function setupKpiRows(){
 
 /* -------- KPI Catalogue -------- */
 async function viewSetupKpis(){
-  loading();
   await loadRefsIfNeeded();
   ensureSetupScope();
-  // Every scope-bar filter (Region, Department, Function, Business Unit) is part of the actual
-  // OData query and the cache key — changing any of them forces a fresh server round-trip with
-  // the new filter applied, never a client-side re-filter of a now-stale local dataset.
+  // Every scope-bar filter is part of the OData query. A scope already loaded for this page is
+  // shown again immediately — clearing a filter must not blank the screen and download that list twice.
   const key='cat|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'')+'|'+(APP._suBu||'');
-  if(_kcatCache.key!==key){
+  const gen=++_kcatCache.gen;
+  if(!memoRecall(_kcatCache,key)){
+    loading();
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     // Inclusive, not exclusive: unlike Department/Function (populated on every KPI, so an exact
     // match narrows correctly), Region is only sparsely tagged — a strict eq filter silently wiped
@@ -1830,18 +1924,12 @@ async function viewSetupKpis(){
       _kcatCache.rows=await rawList(T.kpi,'$select='+selStr+(filterStr?'&$filter='+filterStr:'')+'&$orderby='+PRIMARY[T.kpi]);
       _kcatCache.error=null;
     }catch(e){ _kcatCache.rows=[]; _kcatCache.error=(e&&e.message)||String(e); }
-    _kcatCache.filterUsed=filterStr||'(none)';
-    _kcatCache.key=key;
+    if(_kcatCache.gen!==gen)return;
+    memoRemember(_kcatCache,key);
   }
+  if(_kcatCache.gen!==gen)return;
   const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):'',APP._suBu?buLabel(APP._suBu):''].filter(Boolean).join(' · ');
-  const kpiDebug=`<details style="margin:8px 0"><summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Diagnostics — KPI query for this scope (open if rows are missing)</summary>
-    <div style="font-size:11.5px;padding:8px 2px;color:${_kcatCache.error?'var(--danger)':'var(--text-secondary)'}">
-      <div><b>$filter sent:</b> <code>${esc(_kcatCache.filterUsed||'(none)')}</code></div>
-      <div style="margin-top:4px"><b>Rows returned:</b> ${_kcatCache.rows?_kcatCache.rows.length:0}</div>
-      ${_kcatCache.error?`<div style="margin-top:4px"><b>Error:</b> ${esc(_kcatCache.error)}</div>`:''}
-    </div></details>`;
   const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately.</div>
-    ${kpiDebug}
     <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
   $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button><button class="btn primary" onclick="newKpi()">+ KPI</button>`)+body;
@@ -1932,18 +2020,21 @@ async function setupKcSetLookup(id,fieldKey,entity,val){
 
 /* -------- Driver Bindings -------- */
 async function viewSetupBindings(){
-  loading();
   await loadRefsIfNeeded();
   ensureSetupScope();
   const key='bind|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
-  if(_bindCache.key!==key){
+  const gen=++_bindCache.gen;
+  if(!memoRecall(_bindCache,key)){
+    loading();
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     const [kpis,bindings]=await Promise.all([
       L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.layer}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
     ]);
-    _bindCache.kpis=kpis;_bindCache.bindings=bindings;_bindCache.key=key;
+    if(_bindCache.gen!==gen)return;
+    _bindCache.kpis=kpis;_bindCache.bindings=bindings;memoRemember(_bindCache,key);
   }
+  if(_bindCache.gen!==gen)return;
   const body=`<div class="inline-note">Bind Cause → Driver → Effect within this function. These bindings power the KPI Hierarchy view and tell downstream models which KPI affects which.</div>
     <div class="section-toolbar"><h2>Bindings — ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func))}</h2></div>
     <div id="setup-bind-body">${setupBindingsHtml()}</div>`;
@@ -2003,7 +2094,7 @@ async function setupBindAdd(){
   if(order===''){toast('Investigation order required','',true);return;}
   const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;p[F.drv.order]=+order;
   Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,kpi),B(T.driver,F.drv.driver,T.kpi,driver));
-  try{ await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); _bindCache.key=null; await viewSetupBindings(); }
+  try{ await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); memoForget(_bindCache); await viewSetupBindings(); }
   catch(e){ toast('Save failed',(e&&e.message)||'',true); }
 }
 async function setupBindSet(id,fieldKey,val){
@@ -2162,7 +2253,7 @@ async function loadLinkRows(ent){
   return rows;
 }
 
-let _orgLinkCache={key:null,kpiOut:[],kpiOutc:[],outLinks:[],outcLinks:[],orgLinks:[]};
+let _orgLinkCache={key:null,kpiOut:[],kpiOutc:[],outLinks:[],outcLinks:[],orgLinks:[],gen:0};
 const LINK_SECTION={outLinks:{id:'ol-output',kind:'output'},outcLinks:{id:'ol-outcome',kind:'outcome'},orgLinks:{id:'ol-org',kind:'org'}};
 /* Existing contribution links are not hidden by Department/Function, because refName(T.kpi,...)
    reads the global KPI cache. Business Unit is different: when pm_businessunit exists, the table
@@ -2288,7 +2379,7 @@ async function orgLinkAdd(kind){
     const newId=await rawCreate(cfg.ent,p);
     closeOverlay(); toast('Linked','Created '+cfg.ent+' record '+newId);
     console.log('[Org Linkage] created',cfg.ent,newId,p);
-    _orgLinkCache.key=null; await viewSetupOrgLinkage();
+    memoForget(_orgLinkCache); await viewSetupOrgLinkage();
   }catch(e){ toast('Save failed',(e&&e.message)||'',true); console.error('[Org Linkage] create failed',cfg.ent,p,e); }
 }
 
@@ -2323,39 +2414,7 @@ function achievementBlock(kind){
   return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><thead><tr><th>${esc(headLabel)}</th>${c.buLk?'<th>Business Unit</th>':''}${numHeads}</tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${c.rows.length} record(s) · read-only</div></div>`;
 }
 
-/* Open this if links you know exist in Dataverse aren't showing up, or a save doesn't seem to stick —
-   it shows exactly what got discovered/fetched, including the real Dataverse error text (missing
-   privilege, unpublished customization, wrong entity-set name...) that toast() alone would truncate. */
-function orgLinkDebugPanel(){
-  const ents=[T.kpi,T.orgoutput,T.orgoutcome,T.outputcontrib,T.outcomecontrib,T.orgoutputoutcome,T.orgoutputach,T.orgoutcomeach];
-  const rows=ents.map(ent=>{
-    const d=_orgDiag[ent]||{select:'(not fetched yet)',error:null,count:null};
-    const lk=LOOKUP[ent]||{};
-    const lkTxt=Object.keys(lk).length?Object.entries(lk).map(([t,a])=>`${t} → ${a}`).join('; '):'(none found)';
-    const numTxt=(NUMFLD[ent]||[]).map(f=>`${f.name} "${f.label}"`).join(', ')||'(none)';
-    return `<tr><td class="mono" style="font-size:11px">${esc(ent)}</td><td class="mono" style="font-size:11px">${esc(SET[ent]||'?')}</td><td class="mono" style="font-size:11px">${esc(PRIMARY[ent]||'?')}</td>
-      <td style="font-size:11px">${esc(lkTxt)}</td><td style="font-size:11px">${esc(numTxt)}</td>
-      <td style="text-align:right">${d.count==null?'—':d.count}</td>
-      <td style="font-size:11px;color:${d.error?'var(--danger)':'var(--text-muted)'}">${esc(d.error||'ok')}</td></tr>`;
-  }).join('');
-  // Raw first row per contribution/link table, exactly as Dataverse returned it — the fastest way
-  // to see whether a lookup's real property key (e.g. "_pm_kpi_value") matches what LOOKUP[] picked.
-  const sampleRow=(label,arr)=>{
-    const r=(arr||[])[0];
-    return `<div style="margin-top:10px"><div style="font-size:11px;color:var(--text-muted);margin-bottom:3px">${esc(label)} — first raw row${r?'':' (no rows fetched)'}</div>${r?`<pre style="font-size:11px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:10px;overflow:auto;max-height:220px">${esc(JSON.stringify(r,null,2))}</pre>`:''}</div>`;
-  };
-  return `<details style="margin-top:22px">
-    <summary style="cursor:pointer;font-size:12px;color:var(--text-muted)">Diagnostics — what this screen discovered &amp; fetched from Dataverse (open this if links don't show up)</summary>
-    <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Table</th><th>Entity set</th><th>Primary name</th><th>Lookups found</th><th>Numeric columns found</th><th style="text-align:right">Rows fetched</th><th>Last error</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div style="font-size:11px;color:var(--text-muted);margin-top:6px">Current scope — Department: ${esc(deptNameOf(APP.ctx.dept)||'—')} · Function: ${esc(refName(T.func,APP.ctx.func)||'—')} · Business Unit filter: ${esc(APP._suBu?buLabel(APP._suBu):'All')}. Output/Outcome KPI rows found in this scope: ${_orgLinkCache.kpiOut.length} / ${_orgLinkCache.kpiOutc.length}.</div>
-    ${sampleRow('pm_outputcontribution',_orgLinkCache.outLinks)}
-    ${sampleRow('pm_outcomecontribution',_orgLinkCache.outcLinks)}
-    ${sampleRow('pm_orgoutputoutcome',_orgLinkCache.orgLinks)}
-  </details>`;
-}
-
 async function viewSetupOrgLinkage(){
-  loading();
   if(!HAS){ $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+notConnected(); return; }
   // Anything below can throw on a live tenant we haven't seen (unexpected metadata shape, a null
   // lookup value we didn't guard, etc.) — without this catch, an uncaught error here leaves $('#view')
@@ -2378,24 +2437,30 @@ async function viewSetupOrgLinkage(){
     // selected. BU instead filters the LINK rows themselves, via each link's own pm_businessunit
     // field (a real, deliberate "this weight applies to BU X" column) — see cfg.buLookup below.
     const key='org|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'');
+    const gen=++_orgLinkCache.gen;
     const tasks=[];
-    if(_orgLinkCache.key!==key){
+    // Business Unit is applied in the browser, so clearing it must not download the links again.
+    const recalled=memoRecall(_orgLinkCache,key);
+    if(!recalled){
+      loading();
       // Region is inclusive of untagged KPIs (a KPI with no Region set counts as matching every
       // Region), not exclusive — see the matching comment in viewSetupKpis for why.
       const c=[]; if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`); if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`); if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
       tasks.push(L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.regionLk}_value`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}).then(kpis=>{
+        if(_orgLinkCache.gen!==gen)return;
         _orgLinkCache.kpiOut=kpis.filter(k=>ORG_LINK_KPI_TYPES.output.has(k[F.kpi.ktype]));
         _orgLinkCache.kpiOutc=kpis.filter(k=>ORG_LINK_KPI_TYPES.outcome.has(k[F.kpi.ktype]));
         _orgDiag[T.kpi]={select:`${PRIMARY[T.kpi]},${F.kpi.ktype} (filter: ${c.join(' and ')||'none'})`,error:null,count:kpis.length};
       }));
-      tasks.push(loadLinkRows(T.outputcontrib).then(r=>_orgLinkCache.outLinks=r));
-      tasks.push(loadLinkRows(T.outcomecontrib).then(r=>_orgLinkCache.outcLinks=r));
-      tasks.push(loadLinkRows(T.orgoutputoutcome).then(r=>_orgLinkCache.orgLinks=r));
-      _orgLinkCache.key=key;
+      tasks.push(loadLinkRows(T.outputcontrib).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.outLinks=r; }));
+      tasks.push(loadLinkRows(T.outcomecontrib).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.outcLinks=r; }));
+      tasks.push(loadLinkRows(T.orgoutputoutcome).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.orgLinks=r; }));
     }
     if(!_achCache.output) tasks.push(loadAchievement('output'));
     if(!_achCache.outcome) tasks.push(loadAchievement('outcome'));
     if(tasks.length) await Promise.all(tasks);
+    if(_orgLinkCache.gen!==gen)return;
+    if(!recalled) memoRemember(_orgLinkCache,key);
     const scopeTxt=[deptNameOf(APP.ctx.dept),refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):'',APP._suBu?buLabel(APP._suBu):''].filter(Boolean).join(' · ');
     const body=`<div class="inline-note">Output/Outcome KPI sections below are scoped to the Region, Department, Function and Business Unit selected above — same as the KPI Catalogue. A KPI qualifies by its own Region/Department/Function; a link additionally needs to match the Business Unit on the link itself (not who owns the record). Org Output → Org Outcome is a plain link, never scope-filtered.</div>
 
@@ -2409,14 +2474,12 @@ async function viewSetupOrgLinkage(){
 <div id="ol-org">${linkTableHtml('org')}</div>
 
 ${achievementBlock('output')}
-${achievementBlock('outcome')}
-
-${orgLinkDebugPanel()}`;
+${achievementBlock('outcome')}`;
     $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+body;
   }catch(e){
     console.error('[Org Linkage] failed to render',e);
     $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+
-      `<div class="empty" style="padding:60px 20px">⚠<strong>Org Linkage failed to load</strong><span>${esc((e&&e.message)||String(e))}<br>Full error is in the browser console (F12) under "[Org Linkage] failed to render". Navigate away and back to retry.</span></div>`;
+      `<div class="empty" style="padding:60px 20px">⚠<strong>Org Linkage failed to load</strong><span>${esc((e&&e.message)||String(e))}<br>Navigate away and back to retry.</span></div>`;
   }
 }
 /* First visit before boot's loadRefs() resolves (rare — boot() already awaits it) */
@@ -2436,8 +2499,45 @@ const ROUTES=[
   [/^#\/kpis$/,()=>{shellFor('kpis');viewKpis();}]
 ];
 let _activeNav='';
-function shellFor(active){ if(!HAS){root().innerHTML=shell(active);$('#view').innerHTML=notConnected();_activeNav='__nc';return false;} if(_activeNav!==active||!$('#view')){_activeNav=active;if((PAGE_SCOPE[active]||{}).required)ensureSetupScope();root().innerHTML=shell(active);} return true; }
-function render(){ if(!HAS){ root().innerHTML=shell(_activeNav&&_activeNav!=='__nc'?_activeNav:'setupKpis'); const v=$('#view'); if(v)v.innerHTML=notConnected(); return; } const h=location.hash||'#/setup/kpis'; for(const [re,fn] of ROUTES){const mm=h.match(re);if(mm){fn(mm);return;}} go('#/setup/kpis'); }
+let _forceShell=false;
+let _buRefreshGen=0;
+function pageIdFromHash(h){
+  const path=String(h||'').replace(/^#/,'');
+  if(path.indexOf('/setup/bindings')===0) return 'setupBind';
+  if(path.indexOf('/setup/orglinkage')===0) return 'setupLinks';
+  if(path.indexOf('/setup/kpis')===0) return 'setupKpis';
+  if(path.indexOf('/processes')===0) return 'processes';
+  if(path.indexOf('/kpis')===0) return 'kpis';
+  return 'setupKpis';
+}
+function shellFor(active){
+  if(_forceShell||_activeNav!==active||!$('#view')){
+    _forceShell=false;
+    if(_activeNav && _activeNav!==active && PAGE_SCOPE[_activeNav]) persistScope(_activeNav);
+    _activeNav=active;
+    applyScope(active);
+    if((PAGE_SCOPE[active]||{}).required) ensureSetupScope();
+    persistScope(active);
+    cmbHide();
+    root().innerHTML=shell(active);
+    refreshPageBuList(active);
+  }
+  return !!HAS;
+}
+function render(){
+  const h=location.hash||'#/setup/kpis';
+  for(const [re,fn] of ROUTES){
+    const mm=h.match(re);
+    if(!mm) continue;
+    if(!HAS){
+      shellFor(pageIdFromHash(h));
+      const v=$('#view'); if(v) v.innerHTML=notConnected();
+      return;
+    }
+    fn(mm); return;
+  }
+  go('#/setup/kpis');
+}
 window.addEventListener('hashchange',render);
 _dispose.push(function(){window.removeEventListener('hashchange',render);});
 async function viewSnapshot(sid){
@@ -2691,7 +2791,6 @@ async function boot(){
     try{bind("orgLinkAdd", orgLinkAdd);}catch(e){}
     try{bind("loadAchievement", loadAchievement);}catch(e){}
     try{bind("achievementBlock", achievementBlock);}catch(e){}
-    try{bind("orgLinkDebugPanel", orgLinkDebugPanel);}catch(e){}
     try{bind("viewSetupOrgLinkage", viewSetupOrgLinkage);}catch(e){}
     try{bind("loadRefsIfNeeded", loadRefsIfNeeded);}catch(e){}
     try{bind("shellFor", shellFor);}catch(e){}
@@ -2764,7 +2863,6 @@ async function boot(){
     try{bind("orgOutName", orgOutName);}catch(e){}
     try{bind("orgOutcName", orgOutcName);}catch(e){}
     try{bind("buLabel", buLabel);}catch(e){}
-    try{bind("sampleRow", sampleRow);}catch(e){}
     try{bind("pretty", pretty);}catch(e){}
   }
   publishPulseGlobals();
