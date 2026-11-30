@@ -205,6 +205,18 @@ async function ensureBuForRegion(){
   if((APP._suRegion||'')!==key)return;
   _buByRegion={key,rows};
 }
+/* BU options for a Region. The server-fetched list wins once loaded; until then the BU's own
+   cr603_region (loaded in loadRefs) narrows CACHE.bu so another region's BUs never appear. */
+function buListForRegion(regionId){
+  const all=CACHE.bu||[];
+  if(!regionId) return all;
+  const region=(CACHE.region||[]).find(r=>recId(r)===regionId);
+  if(region&&isGroupRegion(nameOf(T.region,region))) return all;
+  if(_buByRegion.key===regionId&&_buByRegion.rows) return _buByRegion.rows;
+  if(!all.some(u=>lid(u,F_BU_REGION))) return all;
+  return all.filter(u=>lid(u,F_BU_REGION)===regionId);
+}
+const buRegionOf=id=>{const u=(CACHE.bu||[]).find(x=>recId(x)===id);return u?(lid(u,F_BU_REGION)||''):'';};
 async function loadRefs(){
   if(!HAS)return;
   [CACHE.dept,CACHE.func,CACHE.role,CACHE.section,CACHE.process,CACHE.kpi,CACHE.entity,CACHE.workflow,CACHE.bu,CACHE.region]=await Promise.all([
@@ -216,7 +228,7 @@ async function loadRefs(){
     L(T.kpi,{select:`${PID[T.kpi]},${PRIMARY[T.kpi]},${F.kpi.code},_${F.kpi.dept}_value`}),
     L(T.entity,{select:`${F.ent.name},${F.ent.cat}`,orderby:F.ent.name}),
     L(T.workflow,{select:F.wf.name,orderby:F.wf.name}),
-    L(T.bu,{select:PRIMARY[T.bu],orderby:PRIMARY[T.bu]}),
+    L(T.bu,{select:`${PRIMARY[T.bu]},_${F_BU_REGION}_value`,orderby:PRIMARY[T.bu]}),
     L(T.region,{select:PRIMARY[T.region],orderby:PRIMARY[T.region]})
   ]);
   bustListCaches();   // underlying records changed → force list views to refetch once
@@ -805,7 +817,8 @@ const NAV=[
   {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]}
 ];
 /* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
-   queries; required = the page always runs on one concrete Department + Function (ensureSetupScope).
+   queries; required = the page opens on one Department + Function (ensureSetupScope).
+   Backspace on Department returns to All departments and stays there.
    Each page keeps its own values. Choosing or clearing a filter never changes another page. */
 const PAGE_SCOPE={
   setupKpis:{orgScope:true,required:true},
@@ -815,7 +828,7 @@ const PAGE_SCOPE={
   kpis:{orgScope:false,required:false}
 };
 const _pageScopes={};
-function blankScope(){return {dept:'',func:'',region:'',bu:''};}
+function blankScope(){return {dept:'',func:'',region:'',bu:'',pinned:false};}
 function scopeBucket(page){
   if(!page||!PAGE_SCOPE[page])return null;
   if(!_pageScopes[page])_pageScopes[page]=blankScope();
@@ -853,15 +866,13 @@ function toggleNav(){
 function shell(active){
   const nav=NAV.map(g=>`<div class="side-group"><div class="side-group-label">${esc(g.group)}</div>`+g.items.map(it=>`<button type="button" class="side-item${it.id===active?' is-current':''}"${it.id===active?' aria-current="page"':''} onclick="go('${it.route}')"><span class="side-item-icon">${ICO[it.id]||''}</span><span class="side-item-label">${esc(it.label)}</span></button>`).join('')+`</div>`).join('');
   const regionSel=`<select id="ctxRegion" onchange="setSuRegion(this.value)"><option value="">All regions</option>${(CACHE.region||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${APP._suRegion===id?'selected':''}>${esc(nameOf(T.region,r))}</option>`;}).join('')}</select>`;
-  // The server-fetched, Region-scoped list (see ensureBuForRegion/setSuRegion) when one is loaded
-  // for the current Region; otherwise every Business Unit, unfiltered (no Region picked, or Region
-  // is "Group" — which spans all of them by definition).
-  const buOptsList=(_buByRegion.key===(APP._suRegion||'')&&_buByRegion.rows)?_buByRegion.rows:(CACHE.bu||[]);
+  const buOptsList=buListForRegion(APP._suRegion||'');
   const buSel=`<select id="ctxBu" onchange="setSuBu(this.value)"><option value="">All business units</option>${buOptsList.map(u=>{const id=recId(u);return `<option value="${id}" ${APP._suBu===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('')}</select>`;
   const scope=PAGE_SCOPE[active]||{};
-  const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)">${scope.required?'':'<option value="">All departments</option>'}${refOpts(T.dept,APP.ctx.dept)}</select>`;
+  // Always offer All departments so Backspace (and the × button) can return to the default.
+  const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)"><option value="">All departments</option>${refOpts(T.dept,APP.ctx.dept)}</select>`;
   const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
-  const funcBlank=scope.required?(funcs.length?'':'<option value="">No functions in this department</option>'):'<option value="">All functions</option>';
+  const funcBlank=(scope.required&&APP.ctx.dept)?(funcs.length?'':'<option value="">No functions in this department</option>'):'<option value="">All functions</option>';
   const funcSel=`<select id="ctxFunc" onchange="setCtx('func',this.value)">${funcBlank}${funcs.map(f=>{const id=recId(f);return `<option value="${id}" ${APP.ctx.func===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('')}</select>`;
   const chip=(cls,label,icon,select)=>`<div class="ctx-chip ${cls||''}"><div class="ctx-label">${icon}<span>${esc(label)}</span></div>${select}</div>`;
   const orgChips=scope.orgScope?chip('', 'Region', UIICON.region, regionSel)+chip('', 'Business Unit', UIICON.bu, buSel):'';
@@ -1839,19 +1850,25 @@ async function saveKpi(){
    flat lookups — a KPI links to Region via strategy_region and to Business Unit via the OOB
    owningbusinessunit field. Department + Function reuse the same APP.ctx used by the rest of the app.
    ============================================================================ */
-/* Department + Function on a Setup screen must be one concrete pair. Defaults apply only to the
-   page that is open, and a late response from a page you already left cannot refill this one. */
+/* A Setup screen opens on the first Department. Once that default is applied, an explicit
+   clear (Backspace or ×) stays on All departments — it must not be filled back in. */
 function ensureSetupScope(){
   if(!(PAGE_SCOPE[_activeNav]||{}).required) return;
-  if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=recId(CACHE.dept[0]);
-  const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
-  if(!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+  const bucket=scopeBucket(_activeNav);
+  if(!(bucket&&bucket.pinned)){
+    if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=recId(CACHE.dept[0]);
+  }
+  if(APP.ctx.dept){
+    const funcs=(CACHE.func||[]).filter(f=>lid(f,F.funcDept)===APP.ctx.dept);
+    if(!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+  }
+  if(bucket) bucket.pinned=true;
   persistScope(_activeNav);
 }
 function refillBuSelect(regionId){
   cmbHide();
   const sel=document.getElementById('ctxBu'); if(!sel)return;
-  const list=(_buByRegion.key===regionId && _buByRegion.rows)?_buByRegion.rows:(CACHE.bu||[]);
+  const list=buListForRegion(regionId);
   const cur=APP._suBu||'';
   sel.innerHTML='<option value="">All business units</option>'+list.map(u=>{const id=recId(u);return `<option value="${id}" ${cur===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('');
   sel.removeAttribute('data-enh'); sel.style.display='';
@@ -1882,12 +1899,16 @@ function refreshPageBuList(active){
 async function setSuRegion(v){
   const page=_activeNav;
   APP._suRegion=v;
+  if(APP._suBu&&v&&!buListForRegion(v).some(u=>recId(u)===APP._suBu)) APP._suBu='';
   persistScope(page);
   _forceShell=true;
   render();
 }
 function setSuBu(v){
   APP._suBu=v;
+  // A Business Unit belongs to one Region, so picking it first fills that Region in.
+  const region=v?buRegionOf(v):'';
+  if(region&&!APP._suRegion) APP._suRegion=region;
   persistScope(_activeNav);
   _forceShell=true;
   render();
@@ -1901,9 +1922,18 @@ function setupKpiRows(){
 async function viewSetupKpis(){
   await loadRefsIfNeeded();
   ensureSetupScope();
+  // All departments is the cleared default. Fetching every KPI, then building an editable
+  // row for each one, locks the page and the Power Platform calls behind it.
+  if(!APP.ctx.dept){
+    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button>`)+
+      `<div class="empty">▦<strong>Select a Department</strong><span>All departments is the default. Choose one department above to load its KPIs.</span></div>`;
+    return;
+  }
   // Every scope-bar filter is part of the OData query. A scope already loaded for this page is
   // shown again immediately — clearing a filter must not blank the screen and download that list twice.
-  const key='cat|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'')+'|'+(APP._suBu||'');
+  // strategy_kpis holds KPI definitions shared by every Business Unit; its only BU column is
+  // owningbusinessunit (record ownership), so Business Unit is not part of this query.
+  const key='cat|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'')+'|'+(APP._suRegion||'');
   const gen=++_kcatCache.gen;
   if(!memoRecall(_kcatCache,key)){
     loading();
@@ -1915,7 +1945,6 @@ async function viewSetupKpis(){
     // as belonging to every Region rather than excluded from all of them (same reasoning already
     // applied to Business Unit's ownership field earlier in this build).
     if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    if(APP._suBu)c.push(`_${F.owningBu}_value eq ${APP._suBu}`);
     const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},${F.kpi.agg},${F.kpi.layer},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
     const filterStr=c.join(' and ');
     // rawList (not L()) so a rejected filter surfaces its real Dataverse message here instead of
@@ -1928,11 +1957,11 @@ async function viewSetupKpis(){
     memoRemember(_kcatCache,key);
   }
   if(_kcatCache.gen!==gen)return;
-  const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):'',APP._suBu?buLabel(APP._suBu):''].filter(Boolean).join(' · ');
-  const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately.</div>
+  const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):''].filter(Boolean).join(' · ');
+  const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately. KPI definitions apply to every Business Unit, so the Business Unit filter does not narrow this list.</div>
     <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
-  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button><button class="btn primary" onclick="newKpi()">+ KPI</button>`)+body;
+  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button>`)+body;
 }
 function orgKpiModal(){
   closeOverlay();
@@ -1976,7 +2005,7 @@ async function orgKpiCreate(){
 }
 function setupKpiTableHtml(){
   const rows=setupKpiRows();
-  if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Business Unit / Department / Function filters.</span></div>`;
+  if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
   const trs=rows.map(k=>{
     const id=recId(k),kDept=lid(k,F.kpi.dept);
     const typeOpts=optList(CH.kpiType).map(o=>`<option value="${o.v}" ${k[F.kpi.ktype]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
@@ -2022,6 +2051,11 @@ async function setupKcSetLookup(id,fieldKey,entity,val){
 async function viewSetupBindings(){
   await loadRefsIfNeeded();
   ensureSetupScope();
+  if(!APP.ctx.dept){
+    $('#view').innerHTML=pageHead('1 · Setup','Driver Bindings','Cause → Driver → Effect within a function.',`<button class="btn primary" onclick="setupBindAddModal()">+ Add Binding</button>`)+
+      `<div class="empty">▦<strong>Select a Department</strong><span>All departments is the default. Choose one department above to load its bindings.</span></div>`;
+    return;
+  }
   const key='bind|'+(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
   const gen=++_bindCache.gen;
   if(!memoRecall(_bindCache,key)){
@@ -2127,8 +2161,9 @@ function setupBindDel(id){
    pm_orgoutput / pm_orgoutcome are the org-level master lists, pm_orgoutputoutcome is a plain
    Output→Outcome link, pm_outputcontribution / pm_outcomecontribution link a Dept KPI to an Org
    Output/Outcome with a weight, and pm_orgoutputachievment / pm_orgoutcomeachievment hold org-level
-   achievement records. The two contribution tables use fixed Dataverse lookup names; the rest of
-   the linkage/achievement columns are discovered from live metadata the first time this screen opens. */
+   achievement records (one row per Org Output or Org Outcome, Business Unit, month and year).
+   The two contribution tables use fixed Dataverse lookup names; linkage columns are discovered
+   from live metadata. Achievement reads use the known columns on those two tables. */
 const LOOKUP={};   // LOOKUP[entity][targetEntityLogicalName] = referencing lookup attribute logical name
 const NUMFLD={};   // NUMFLD[entity] = [{name,label}] discovered Decimal/Integer/Money/Double columns
 let _orgLinkMeta=null;   // null=not tried yet, true=ready, false=failed
@@ -2347,7 +2382,7 @@ function orgLinkAddModal(kind){
     ? (_orgMasters.output||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutput,o))}</option>`).join('')
     : (_orgMasters.outcome||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutcome,o))}</option>`).join('');
   const numCols=NUMFLD[cfg.ent]||[];
-  const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${(CACHE.bu||[]).map(u=>`<option value="${recId(u)}" ${APP._suBu===recId(u)?'selected':''}>${esc(nameOf(T.bu,u))}</option>`).join('')}</select></div>`:'';
+  const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${buListForRegion(APP._suRegion||'').map(u=>`<option value="${recId(u)}" ${APP._suBu===recId(u)?'selected':''}>${esc(nameOf(T.bu,u))}</option>`).join('')}</select></div>`:'';
   const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}</span><input id="ol_num${i}" type="number"></div>`).join('');
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
@@ -2383,35 +2418,90 @@ async function orgLinkAdd(kind){
   }catch(e){ toast('Save failed',(e&&e.message)||'',true); console.error('[Org Linkage] create failed',cfg.ent,p,e); }
 }
 
-/* Read-only "most recent record per Org entity + BU" snapshot from the achievement tables */
+/* Read-only latest period per Org Output/Outcome + Business Unit.
+   These are pm_orgoutputachievment and pm_orgoutcomeachievment — not pm_kpiachievment.
+   Lookups are pm_orgoutput / pm_orgoutcome and pm_businessunit. "Most recent" is the
+   highest pm_year then pm_month, not createdon. A wide $select of every numeric column
+   (weekly actuals included) was failing the whole read and the screen showed an empty list. */
+const ACH_READ={
+  output:{ent:T.orgoutputach,lk:'pm_orgoutput',nameCol:'pm_orgoutputname',head:'Org Output'},
+  outcome:{ent:T.orgoutcomeach,lk:'pm_orgoutcome',nameCol:'pm_orgoutcomename',head:'Org Outcome'}
+};
+const ACH_BU='pm_businessunit';
+const ACH_MONTHS=['','January','February','March','April','May','June','July','August','September','October','November','December'];
+const ACH_COLS=[
+  {name:'pm_year',label:'Year'},
+  {name:'pm_month',label:'Month'},
+  {name:'pm_actual',label:'Actual'},
+  {name:'pm_baseline',label:'Baseline'},
+  {name:'pm_historical',label:'Historical'},
+  {name:'pm_target',label:'Target'}
+];
 let _achCache={output:null,outcome:null};
+function achLookupId(r,field){
+  const v=lid(r,field);
+  if(v) return String(v).replace(/[{}]/g,'');
+  const raw=r&&r[field];
+  if(!raw) return '';
+  if(typeof raw==='string') return raw.replace(/[{}]/g,'');
+  if(typeof raw==='object') return String(raw.id||raw.Id||'').replace(/[{}]/g,'');
+  return '';
+}
+function achMonthNum(r){
+  const n=Number(r&&r.pm_month);
+  if(n>=1&&n<=12) return n;
+  const label=String((r&&(fv(r,'pm_month')||r.pm_monthname||r.pm_month))||'').trim().toLowerCase();
+  const i=ACH_MONTHS.findIndex(m=>m.toLowerCase()===label);
+  return i>0?i:0;
+}
+function achPeriod(r){ const y=Number(r&&r.pm_year); return (Number.isFinite(y)?y:0)*100+achMonthNum(r); }
+function latestAchievement(rows,lk,nameCol){
+  const best=new Map();
+  (rows||[]).forEach(r=>{
+    const id=achLookupId(r,lk)||('name:'+(r[nameCol]||r.pm_name||''));
+    const bu=achLookupId(r,ACH_BU)||('bu:'+(r.pm_businessunitname||''));
+    const key=id+'|'+bu;
+    const prev=best.get(key);
+    if(!prev||achPeriod(r)>achPeriod(prev)) best.set(key,r);
+  });
+  return [...best.values()].sort((a,b)=>achPeriod(b)-achPeriod(a)||String(a.pm_name||'').localeCompare(String(b.pm_name||'')));
+}
 async function loadAchievement(kind){
-  const ent=kind==='output'?T.orgoutputach:T.orgoutcomeach;
-  const targetEnt=kind==='output'?T.orgoutput:T.orgoutcome;
-  const lk=(LOOKUP[ent]||{})[targetEnt];
-  const buLk=(LOOKUP[ent]||{})[T.bu];
-  const numCols=NUMFLD[ent]||[];
-  if(!lk){ _orgDiag[ent]={select:'(no lookup to '+targetEnt+' found)',error:null,count:0}; _achCache[kind]={rows:[],lk,buLk,numCols,ent}; return; }
-  const selStr=rawSelectCols(ent,numCols.map(f=>f.name).concat(['createdon']),[lk].concat(buLk?[buLk]:[]));
-  const {rows,error}=await diagList(ent,selStr+'&$orderby=createdon desc&$top=200');
-  _orgDiag[ent]={select:selStr,error,count:rows.length};
-  const seen=new Set(),latest=[];
-  rows.forEach(r=>{ const k=lid(r,lk)+'|'+(buLk?lid(r,buLk):''); if(seen.has(k))return; seen.add(k); latest.push(r); });
-  _achCache[kind]={rows:latest,lk,buLk,numCols,ent};
+  const spec=ACH_READ[kind];
+  const ent=spec.ent;
+  const select=[PID[ent],'pm_name',spec.nameCol,'pm_businessunitname','pm_year','pm_month','pm_actual','pm_baseline','pm_historical','pm_target',lookupValueCol(spec.lk),lookupValueCol(ACH_BU)].filter(Boolean).join(',');
+  let rows=null, error=null;
+  try{ rows=await host.list(ent,{select}); }
+  catch(e){ error=(e&&e.message)||String(e); rows=null; }
+  if(!rows||!rows.length){
+    try{
+      const all=await host.list(ent,{});
+      if(all.length){ rows=all; error=null; }
+      else if(!rows) rows=[];
+    }catch(e2){
+      if(!rows){ rows=[]; error=(e2&&e2.message)||error||String(e2); }
+    }
+  }
+  _orgDiag[ent]={select,error,count:(rows||[]).length};
+  _achCache[kind]={rows:latestAchievement(rows,spec.lk,spec.nameCol),lk:spec.lk,nameCol:spec.nameCol,head:spec.head,ent,error,fetched:(rows||[]).length};
+}
+function achText(r,col){
+  if(col==='pm_month'){ const n=achMonthNum(r); return n?ACH_MONTHS[n]:(r.pm_month!=null&&r.pm_month!==''?String(r.pm_month):'—'); }
+  const v=r[col];
+  return v!=null&&v!==''?String(v):'—';
 }
 function achievementBlock(kind){
   const c=_achCache[kind]; if(!c)return '';
   const title=kind==='output'?'Org Output achievement — most recent record per Business Unit':'Org Outcome achievement — most recent record per Business Unit';
-  const headLabel=kind==='output'?'Org Output':'Org Outcome';
-  if(!c.lk) return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><tbody><tr><td style="padding:14px;color:var(--text-muted)">⚠ Couldn't find a lookup from ${esc(c.ent)} to ${esc(headLabel)} in Dataverse metadata.</td></tr></tbody></table></div>`;
-  const nameFn=kind==='output'?orgOutName:orgOutcName;
-  const numHeads=c.numCols.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('');
-  if(!c.rows.length) return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><thead><tr><th>${esc(headLabel)}</th>${c.buLk?'<th>Business Unit</th>':''}${numHeads}</tr></thead><tbody><tr><td colspan="${1+(c.buLk?1:0)+c.numCols.length}" style="padding:14px;color:var(--text-muted)">No achievement records yet.</td></tr></tbody></table></div>`;
-  const trs=c.rows.map(r=>{
-    const numCells=c.numCols.map(f=>`<td class="mono" style="text-align:right">${r[f.name]!=null?esc(String(r[f.name])):'—'}</td>`).join('');
-    return `<tr><td>${esc(nameFn(lid(r,c.lk)))}</td>${c.buLk?`<td>${esc(buLabel(lid(r,c.buLk)))}</td>`:''}${numCells}</tr>`;
-  }).join('');
-  return `<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)}</h2></div><div class="table-wrap"><table><thead><tr><th>${esc(headLabel)}</th>${c.buLk?'<th>Business Unit</th>':''}${numHeads}</tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${c.rows.length} record(s) · read-only</div></div>`;
+  const heads=`<th>${esc(c.head)}</th><th>Business Unit</th>${ACH_COLS.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('')}`;
+  const bar=`<div class="section-toolbar" style="margin-top:22px"><h2>${esc(title)} <span style="font-size:11px;font-weight:400;color:var(--text-muted)">— ${esc(c.ent)}</span></h2></div>`;
+  if(c.error&&!c.rows.length) return bar+`<div class="table-wrap"><table><tbody><tr><td style="padding:14px;color:var(--text-muted)">Couldn't read ${esc(c.ent)}. ${esc(c.error)}</td></tr></tbody></table></div>`;
+  if(!c.rows.length) return bar+`<div class="table-wrap"><table><thead><tr>${heads}</tr></thead><tbody><tr><td colspan="${2+ACH_COLS.length}" style="padding:14px;color:var(--text-muted)">No rows in ${esc(c.ent)}.</td></tr></tbody></table></div>`;
+  const nameOfRow=r=>r[c.nameCol]||lnm(r,c.lk)||(kind==='output'?orgOutName(achLookupId(r,c.lk)):orgOutcName(achLookupId(r,c.lk)));
+  const buOf=r=>r.pm_businessunitname||lnm(r,ACH_BU)||buLabel(achLookupId(r,ACH_BU));
+  const trs=c.rows.map(r=>`<tr><td>${esc(nameOfRow(r))}</td><td>${esc(buOf(r))}</td>${ACH_COLS.map(f=>`<td class="mono" style="text-align:right">${esc(achText(r,f.name))}</td>`).join('')}</tr>`).join('');
+  const foot=c.rows.length===c.fetched?`${c.rows.length} record(s)`:`${c.rows.length} of ${c.fetched} record(s) — latest period per Business Unit`;
+  return bar+`<div class="table-wrap"><table><thead><tr>${heads}</tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${esc(foot)} · read-only</div></div>`;
 }
 
 async function viewSetupOrgLinkage(){
@@ -2445,19 +2535,27 @@ async function viewSetupOrgLinkage(){
       loading();
       // Region is inclusive of untagged KPIs (a KPI with no Region set counts as matching every
       // Region), not exclusive — see the matching comment in viewSetupKpis for why.
-      const c=[]; if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`); if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`); if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-      tasks.push(L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.regionLk}_value`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}).then(kpis=>{
-        if(_orgLinkCache.gen!==gen)return;
-        _orgLinkCache.kpiOut=kpis.filter(k=>ORG_LINK_KPI_TYPES.output.has(k[F.kpi.ktype]));
-        _orgLinkCache.kpiOutc=kpis.filter(k=>ORG_LINK_KPI_TYPES.outcome.has(k[F.kpi.ktype]));
-        _orgDiag[T.kpi]={select:`${PRIMARY[T.kpi]},${F.kpi.ktype} (filter: ${c.join(' and ')||'none'})`,error:null,count:kpis.length};
-      }));
+      // No department means "all of them" — do not download that list. The link tables below
+      // are not department-scoped and still load.
+      if(!APP.ctx.dept){
+        _orgLinkCache.kpiOut=[];
+        _orgLinkCache.kpiOutc=[];
+        _orgDiag[T.kpi]={select:'(skipped — pick a department)',error:null,count:0};
+      } else {
+        const c=[]; c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`); if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`); if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
+        tasks.push(L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.regionLk}_value`,filter:c.join(' and '),orderby:PRIMARY[T.kpi]}).then(kpis=>{
+          if(_orgLinkCache.gen!==gen)return;
+          _orgLinkCache.kpiOut=kpis.filter(k=>ORG_LINK_KPI_TYPES.output.has(k[F.kpi.ktype]));
+          _orgLinkCache.kpiOutc=kpis.filter(k=>ORG_LINK_KPI_TYPES.outcome.has(k[F.kpi.ktype]));
+          _orgDiag[T.kpi]={select:`${PRIMARY[T.kpi]},${F.kpi.ktype} (filter: ${c.join(' and ')})`,error:null,count:kpis.length};
+        }));
+      }
       tasks.push(loadLinkRows(T.outputcontrib).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.outLinks=r; }));
       tasks.push(loadLinkRows(T.outcomecontrib).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.outcLinks=r; }));
       tasks.push(loadLinkRows(T.orgoutputoutcome).then(r=>{ if(_orgLinkCache.gen===gen) _orgLinkCache.orgLinks=r; }));
     }
-    if(!_achCache.output) tasks.push(loadAchievement('output'));
-    if(!_achCache.outcome) tasks.push(loadAchievement('outcome'));
+    tasks.push(loadAchievement('output'));
+    tasks.push(loadAchievement('outcome'));
     if(tasks.length) await Promise.all(tasks);
     if(_orgLinkCache.gen!==gen)return;
     if(!recalled) memoRemember(_orgLinkCache,key);
@@ -2473,8 +2571,8 @@ async function viewSetupOrgLinkage(){
 <div class="section-toolbar" style="margin-top:22px"><h2>Org Output → Org Outcome — linkage only, not filtered</h2><button class="btn primary sm" onclick="orgLinkAddModal('org')">+ Link</button></div>
 <div id="ol-org">${linkTableHtml('org')}</div>
 
-${achievementBlock('output')}
-${achievementBlock('outcome')}`;
+<div class="ach-block" id="ol-ach-output">${achievementBlock('output')}</div>
+<div class="ach-block" id="ol-ach-outcome">${achievementBlock('outcome')}</div>`;
     $('#view').innerHTML=pageHead('1 · Setup','Org Linkage','Dept KPI → Org Output/Outcome (per Business Unit).','')+body;
   }catch(e){
     console.error('[Org Linkage] failed to render',e);
