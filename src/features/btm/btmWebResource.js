@@ -673,6 +673,8 @@ async function exportKpis(){
 }
 function triggerKpiImport(){const i=document.getElementById('kpiImportFile');if(i){i.value='';i.click();}}
 let IMPORT_CANCEL=false;
+/* Inline onclick runs in window scope, so it cannot assign IMPORT_CANCEL (a local of startPulse) directly. */
+function cancelImport(btn){IMPORT_CANCEL=true;if(btn){btn.disabled=true;btn.textContent='Cancelling…';}}
 function importProgressModal(total){
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
@@ -684,7 +686,7 @@ function importProgressModal(total){
       <div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div>
       <div id="imp-errors"></div>
     </div>
-    <div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="IMPORT_CANCEL=true;this.disabled=true;this.textContent='Cancelling…'">Cancel import</button></div>
+    <div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="cancelImport(this)">Cancel import</button></div>
   </div>`;
   document.body.appendChild(o);
 }
@@ -1015,6 +1017,9 @@ async function saveProcess(id){
   if(seqRaw===''||seqRaw==null){toast('Sequence required','Enter the order of this process within its function',true);return;}
   const seq=+seqRaw;
   if(cls===620930001&&!parentId){toast('Parent process required','Pick a main process in the same function',true);return;}
+  if(!v('f_dept')||!funcId){toast('Department and Function required','',true);return;}
+  if(!v('f_role')){toast('Owner Role required','',true);return;}
+  if(!v('f_desc').trim()){toast('Description required','A process needs a description (BRL-BTM-02)',true);return;}
   // sequence must be unique — among mains in the same function, or among sibling subs of the same main
   const dup=(CACHE.process||[]).some(p=>{if(recId(p)===id)return false;if(procSeqOf(p)!==seq)return false;
     if(cls===620930001)return procIsSub(p)&&lid(p,F.proc.parent)===parentId;
@@ -1077,7 +1082,7 @@ async function viewProcess(id){
       `</tbody></table></div>`:`<div class="empty" style="margin-top:12px">No change requests for this process.</div>`);
   } else if(tab==='Workflow'){
     panel=`<div class="section-toolbar"><h2>Workflow (${wfps.length})</h2><button class="btn primary sm" onclick="addWorkflowDrawer('${id}')">+ Add Workflow</button></div>`+
-      `<div class="inline-note">Workflows this process participates in. A workflow is reusable — the same one can span several processes. Create a new one here or attach an existing one; manage them centrally on the <b>Workflows</b> tab.</div>`+
+      `<div class="inline-note">Workflows this process participates in. A workflow is reusable — the same one can span several processes. Create a new one here or attach an existing one; use <b>Edit</b> to change a workflow for every process that uses it.</div>`+
       (wfs.length?`<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Workflow</th><th>Owner</th><th>Version</th><th>AI-readable</th><th>Status</th><th></th></tr></thead><tbody>`+
        wfs.map(w=>{const wid2=recId(w);const wfpid=wfpByWf[wid2]||'';return `<tr><td><strong>${esc(w[F.wf.name]||nameOf(T.workflow,w)||'—')}</strong>${w[F.wf.desc]?`<small>${esc(w[F.wf.desc])}</small>`:''}</td><td>${esc(lnm(w,F.wf.owner)||'—')}</td><td class="mono">${esc(w[F.wf.ver]||'—')}</td><td>${w[F.wf.ai]?'Yes':'No'}</td><td>${statusBadge(fv(w,F.wf.status))}</td><td style="text-align:right"><button class="btn sm" onclick="editWorkflow('${id}','${wid2}')">Edit</button>${wfpid?`<button class="btn danger sm" style="margin-left:5px" onclick="unlinkWorkflow('${id}','${wfpid}')">Unlink</button>`:''}</td></tr>`;}).join('')+
        `</tbody></table></div>`:`<div class="empty" style="margin-top:12px">No workflow linked yet. Click <b>+ Add Workflow</b> to create one or attach an existing workflow.</div>`);
@@ -1142,8 +1147,11 @@ function activityDrawer(pid,aid){
 async function saveActivity(pid,aid){
   const v=k=>document.getElementById(k).value;
   if(!v('a_name').trim()){toast('Name required','',true);return;}
+  if(!(+v('a_seq')>=1)){toast('Sequence Order required','Enter a sequence of 1 or more',true);return;}
+  if(!v('a_role')){toast('Performer Role required','',true);return;}
+  if(!v('a_desc').trim()){toast('Description required','',true);return;}
   if(v('a_type')==='2'&&!v('a_ls')){toast('Linked System required','Automated activities need a Linked System',true);return;}
-  const data={};data[F.act.name]=v('a_name');data[F.act.seq]=+v('a_seq')||1;data[F.act.type]=+v('a_type');
+  const data={};data[F.act.name]=v('a_name').trim();data[F.act.seq]=+v('a_seq');data[F.act.type]=+v('a_type');
   data[F.act.sla]=v('a_sla');data[F.act.status]=+v('a_status');data[F.act.desc]=v('a_desc');
   if(v('a_type')==='2')data[F.act.ls]=+v('a_ls');
   Object.assign(data,B(T.activity,F.act.role,T.role,v('a_role')));
@@ -1182,7 +1190,7 @@ function addWorkflowDrawer(pid){
        <div class="field wide"><span>Description</span><textarea id="wl_desc"></textarea></div>
        <div class="field wide"><span>BPMN File <small style="color:var(--text-muted)">(optional)</small></span><input type="file" id="wl_file" accept=".bpmn,.xml,.pdf,.png,.svg"></div>
      </div>
-     <div class="inline-note">Pick an existing workflow to reuse it across processes, or leave it on “Create a new workflow” and fill the fields. (BPMN files aren’t stored yet — tell me File-column vs. note and I’ll add upload/preview.)</div>
+     <div class="inline-note">Pick an existing workflow to reuse it across processes, or leave it on “Create a new workflow” and fill the fields. An attached BPMN file is uploaded with the new workflow.</div>
      <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,saveWorkflowLink,'${pid}')">Add</button></div></div>`);
 }
 async function saveWorkflowLink(pid){
@@ -1257,18 +1265,24 @@ function pcrDrawer(pid){drawer('New Change Request','Records the reason a proces
 async function savePcr(pid){const need=document.getElementById('pcr_need').value.trim();if(!need){toast('Reason required','A change request must state the reason',true);return;}
   const data={};data[F.pcr.need]=need;data[F.pcr.status]=+document.getElementById('pcr_status').value;Object.assign(data,B(T.pcr,F.pcr.process,T.process,pid));
   try{await C(T.pcr,data);toast('Created','Change request raised');closeOverlay();APP._ptab='Change Requests';viewProcess(pid);}catch(e){toast('Save failed',(e&&e.message),true);}}
-function pcrDecision(pid,cid,approve){if(approve){confirmModal('Approve change request?','The reason is accepted; the process can proceed to redesign.','Approve',async()=>{const d={};d[F.pcr.status]=2;await U(T.pcr,cid,d);toast('Approved','Change request approved');viewProcess(pid);});}
+function pcrDecision(pid,cid,approve){if(approve){confirmModal('Approve change request?','The reason is accepted; the process can proceed to redesign.','Approve',async()=>{try{const d={};d[F.pcr.status]=2;await U(T.pcr,cid,d);toast('Approved','Change request approved');viewProcess(pid);}catch(e){toast('Approve failed',(e&&e.message)||'',true);}});}
   else{drawer('Reject change request','State why this change is not approved.',`<div class="field wide"><span>Reason <b>*</b></span><textarea id="pcr_rej"></textarea></div><div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" onclick="once(this,doPcrReject,'${pid}','${cid}')">Reject</button></div></div>`);}}
 async function doPcrReject(pid,cid){const c=document.getElementById('pcr_rej').value.trim();if(!c){toast('Reason required','',true);return;}const d={};d[F.pcr.status]=3;d[F.pcr.comment]=c;await U(T.pcr,cid,d);toast('Rejected','Change request rejected');closeOverlay();viewProcess(pid);}
 
 /* ============================================================================
    KPI SETUP
    ============================================================================ */
+/* The #/kpis/hierarchy route forces the Hierarchy view on every render, so leaving it must change the hash. */
+function setKview(v){
+  APP._kview=v;
+  if(location.hash==='#/kpis/hierarchy'&&v!=='hierarchy')go('#/kpis');
+  else render();
+}
 async function viewKpis(){
   if(APP._kview==='hierarchy')return viewKpiHierarchy();
   const review=APP._kview==='review';
   if(!review && !APP.ctx.dept){
-    const toggle=`<div class="view-toggle"><button class="active" onclick="APP._kview='list';render()">List</button><button onclick="APP._kview='hierarchy';render()">Hierarchy</button><button onclick="APP._kview='review';render()">BI Review</button></div>`;
+    const toggle=`<div class="view-toggle"><button class="active" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button><button onclick="setKview('review')">BI Review</button></div>`;
     const body=`<div class="kpi-toolbar">${toggle}<span style="font-size:11.5px;color:var(--text-muted)">Select a Department in the context bar to load its KPIs</span></div><div class="empty">▦<strong>Select a Department</strong><span>Set a Department in the context bar above to load and browse its KPI list.</span></div>`;
     $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
     return;
@@ -1289,7 +1303,7 @@ async function viewKpis(){
   const all=_kpiCache.rows||[];
   const cnt=v=>all.filter(k=>k[F.kpi.status]===v).length;
   const need=biReviewSet(all); const nc=need.length; const npct=all.length?Math.round(nc/all.length*100):0;
-  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="APP._kview='list';render()">List</button><button onclick="APP._kview='hierarchy';render()">Hierarchy</button><button class="${review?'active':''}" onclick="APP._kview='review';render()">BI Review${nc?` (${nc})`:''}</button></div>`;
+  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button><button class="${review?'active':''}" onclick="setKview('review')">BI Review${nc?` (${nc})`:''}</button></div>`;
   const summary=`<div class="kpi-summary"><div><span>Total</span><strong>${all.length}</strong></div><div><span>Active</span><strong>${cnt(3)}</strong></div><div><span>Needs BI Review</span><strong>${nc} <em style="font-style:normal;font-size:12px;color:var(--warning)">(${npct}%)</em></strong></div><div><span>Draft</span><strong>${cnt(1)}</strong></div></div>`;
   const io=review?'':`<button class="btn sm" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn sm" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
   const body=summary+`<div class="kpi-toolbar">${searchField('kpiSearch',APP._ksearch,'Search KPI by name or code…','kpiSearch')}${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
@@ -1416,13 +1430,13 @@ async function markAllPendingBi(){
 function biMarkModal(total){
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
-  o.innerHTML=`<div class="modal" style="max-width:480px"><div class="modal-head"><h3>Marking KPIs as Pending BI Review</h3></div><div class="modal-body"><div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div><div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} KPI(s)…</div><div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="imp-errors"></div></div><div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="IMPORT_CANCEL=true;this.disabled=true;this.textContent='Cancelling…'">Cancel</button></div></div>`;
+  o.innerHTML=`<div class="modal" style="max-width:480px"><div class="modal-head"><h3>Marking KPIs as Pending BI Review</h3></div><div class="modal-body"><div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div><div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} KPI(s)…</div><div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="imp-errors"></div></div><div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="cancelImport(this)">Cancel</button></div></div>`;
   document.body.appendChild(o);
 }
 async function viewKpiHierarchy(){
   loading();
   _hierFocusId=null;_hierEdgesData=[];
-  const toggle=`<div class="view-toggle"><button onclick="APP._kview='list';render()">List</button><button class="active">Hierarchy</button><button onclick="APP._kview='review';render()">BI Review</button></div>`;
+  const toggle=`<div class="view-toggle"><button onclick="setKview('list')">List</button><button class="active">Hierarchy</button><button onclick="setKview('review')">BI Review</button></div>`;
   const head=(inner)=>$('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Hierarchy','',toggle)+inner;
   try{
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
@@ -1596,7 +1610,7 @@ async function viewKpi(id){
     ${review}
     <div class="overview-grid" style="margin-top:16px">
       <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
-        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dt><dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
+        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd><dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
         <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd><dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>
         <dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd><dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
       <div class="surface"><h3>Scope &amp; RACI</h3><dl class="details">
@@ -1608,22 +1622,24 @@ async function viewKpi(id){
         <dt>Tech Owner</dt><dd>${esc(fv(k,F.kpi.tech)||'—')}</dd><dt>Data Owner</dt><dd>${esc(lnm(k,F.kpi.dataowner)||'—')}</dd>
         <dt>Region</dt><dd>${esc(fv(k,F.kpi.region)||'—')}</dd><dt>KPI Level</dt><dd>${esc(fv(k,F.kpi.level)||'—')}</dd>
         <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd><dt>Reviewed</dt><dd>${k[F.kpi.revdate]?fmtDate(k[F.kpi.revdate]):'—'}${k[F.kpi.revcomment]?(' · '+esc(k[F.kpi.revcomment])):''}</dd></dl></div>
-    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir))}</td><td>${d[F.drv.weight]}%</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
+    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir)||'—')}</td><td>${d[F.drv.weight]!=null?esc(d[F.drv.weight])+'%':'—'}</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
     <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:var(--text-faint)">→</span>'):'<span style="font-size:11px;color:var(--text-muted)">No path.</span>'}</div></div>
       <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:var(--text-muted)">None.</span>'}</div></div>
-    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op))} ${r[F.rul.val]} · ${esc(r[F.rul.dur])}</td><td>${esc(fv(r,F.rul.action))}</td><td>${esc(lnm(r,F.rul.owner))}</td><td>${r[F.rul.due]}d</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`;
+    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op)||'')} ${r[F.rul.val]!=null?esc(r[F.rul.val]):''}${r[F.rul.dur]?' · '+esc(r[F.rul.dur]):''}</td><td>${esc(fv(r,F.rul.action)||'—')}</td><td>${esc(lnm(r,F.rul.owner)||'—')}</td><td>${r[F.rul.due]!=null?esc(r[F.rul.due])+'d':'—'}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`;
 }
 function submitKpi(id){confirmModal('Submit for BI Review?','The KPI enters the BI Reviewer queue. BI will complete Source, Data Source, Frequencies, Region and KPI Level, then approve.','Submit',async()=>{
-  const cur=await G(T.kpi,id);
-  if(cur&&cur[F.kpi.status]!==1){toast('Already submitted','This KPI was already submitted for BI review by another user.',true);await loadRefs();viewKpi(id);return;}
-  const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);toast('Submitted','KPI is now Pending BI Review');await loadRefs();viewKpi(id);});}
+  try{
+    const cur=await G(T.kpi,id);
+    if(cur&&cur[F.kpi.status]!==1){toast('Already submitted','This KPI was already submitted for BI review by another user.',true);await loadRefs();viewKpi(id);return;}
+    const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);toast('Submitted','KPI is now Pending BI Review');await loadRefs();viewKpi(id);
+  }catch(e){toast('Submit failed',(e&&e.message)||'',true);}});}
 
 /* BI Review screen — the reviewer fills the BI-only fields (mandatory) then Approves, or Rejects with a comment */
 async function biReview(id){
   const k=await G(T.kpi,id); if(!k){toast('Not found','',true);return;}
   APP._bi={id};
   const g=(f,fb)=>k[f]!=null?k[f]:fb;
-  drawer('BI Review — '+esc(nameOf(T.kpi,k)),'Complete the BI-owned fields, then Approve (→ Active) or Reject (→ Draft). Starred fields are required to approve.',
+  drawer('BI Review — '+nameOf(T.kpi,k),'Complete the BI-owned fields, then Approve (→ Active) or Reject (→ Draft). Starred fields are required to approve.',
     `<div class="inline-note">Authored context — <b>${esc(nameOf(T.kpi,k))}</b> · ${esc(lnm(k,F.kpi.dept))} / ${esc(lnm(k,F.kpi.func))} · ${esc(fv(k,F.kpi.ktype)||'')} · ${esc(k[F.kpi.formula]||'')}</div>
      <div class="form-grid" style="margin-top:12px">
        <div class="field"><span>Source System <b>*</b></span><select id="b_src">${selOpts(CH.sourceSystem,g(F.kpi.src,1))}</select></div>
@@ -1752,7 +1768,7 @@ function kpiBuilder(){
     <div class="field"><span>Data Owner</span><select id="k_dataowner"><option value="">—</option>${refOpts(T.role,d.__dataowner||'')}</select></div></div>
     <div class="inline-note">RACI role assignments are optional here and can be completed during BI review.</div>`;
   else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight','Order'],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),x.order]),
-      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(APP.ctx.dept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px"><input id="dr_order" type="number" placeholder="Order" style="max-width:80px"><input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
+      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px"><input id="dr_order" type="number" placeholder="Order" style="max-width:80px"><input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
   else f=relatedSection('cross','Cross-Function Contributors',['Role','Function','Contribution'],d.__cross.map(x=>[x.roleName||refName(T.role,x.role),x.funcName||refName(T.func,x.func),x.type||'—']),
       `<select id="cf_role"><option value="">Role…</option>${refOpts(T.role,'')}</select><select id="cf_func"><option value="">Contributing function…</option>${refOpts(T.func,'')}</select><input id="cf_type" placeholder="How they contribute" style="max-width:180px"><button class="btn sm primary" onclick="addCross()">Add</button>`);
   drawer(id?('Edit KPI \u2014 '+(g(PRIMARY[T.kpi],'')||'')):'New KPI','Department & Function inherited from the context bar. Add related records on any tab — no need to save first.',
@@ -1837,9 +1853,11 @@ async function saveKpi(){
     for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
     // delete related records the user removed from the form
     const _del=[['__crossDel',T.crossfn],['__driversDel',T.driver],['__pathsDel',T.path],['__rulesDel',T.rule]];
-    for(const [key,ent] of _del){for(const did of (d[key]||[])){try{await D(ent,did);}catch(e){}}}
+    let delFailed=0;
+    for(const [key,ent] of _del){for(const did of (d[key]||[])){try{await D(ent,did);}catch(e){delFailed++;console.error('delete related',ent,did,e);}}}
     APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
     toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
+    if(delFailed)toast('Some removals failed',delFailed+' related record(s) could not be deleted — open the KPI and remove them again',true);
     if(id)viewKpi(id); else viewKpis();
   }catch(e){toast('Save failed',(e&&e.message),true);}
 }
@@ -1973,7 +1991,7 @@ function orgKpiModal(){
     <div class="field" id="ok_region_row"><span>Region</span><select id="ok_region"><option value="">Select...</option>${(CACHE.region||[]).map(r=>`<option value="${recId(r)}" ${APP._suRegion===recId(r)?'selected':''}>${esc(nameOf(T.region,r))}</option>`).join('')}</select></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
-      <button class="btn primary" onclick="orgKpiCreate()">Create</button>
+      <button class="btn primary" onclick="once(this,orgKpiCreate)">Create</button>
     </div>
   </div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
@@ -1988,19 +2006,21 @@ async function orgKpiCreate(){
   const type=gv('ok_type'),name=gv('ok_name').trim();
   if(!name){toast('Name required','Enter the Org KPI name',true);return;}
   const ent=type==='outcome'?T.orgoutcome:T.orgoutput;
-  await ensureOrgLinkMeta();   // populates LOOKUP[T.orgoutput][T.region] from real metadata — 'pm_region' was a guess and wasn't the real field/nav-property name
-  const payload={[PRIMARY[ent]]:name};
-  const regionId=gv('ok_region');
-  if(type==='output'&&regionId){
-    const regionLookup=(LOOKUP[T.orgoutput]||{})[T.region];
-    if(regionLookup) Object.assign(payload,B(T.orgoutput,regionLookup,T.region,regionId));
-    else { toast('Region not saved','Could not find a Region lookup on pm_orgoutput in Dataverse metadata — the Org Output was still created without it',true); }
-  }
   try{
+    await ensureOrgLinkMeta();   // populates LOOKUP[T.orgoutput][T.region] from real metadata — 'pm_region' was a guess and wasn't the real field/nav-property name
+    const payload={[PRIMARY[ent]]:name};
+    const regionId=gv('ok_region');
+    let regionDropped=false;
+    if(type==='output'&&regionId){
+      const regionLookup=(LOOKUP[T.orgoutput]||{})[T.region];
+      if(regionLookup) Object.assign(payload,B(T.orgoutput,regionLookup,T.region,regionId));
+      else regionDropped=true;
+    }
     await rawCreate(ent,payload);
     _orgMasters=null;
     closeOverlay();
     toast('Created',type==='outcome'?'Org Outcome added':'Org Output added');
+    if(regionDropped) toast('Region not saved','Could not find a Region lookup on pm_orgoutput in Dataverse metadata — the Org Output was created without it',true);
   }catch(e){toast('Create failed',(e&&e.message)||'',true);}
 }
 function setupKpiTableHtml(){
@@ -2008,10 +2028,13 @@ function setupKpiTableHtml(){
   if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
   const trs=rows.map(k=>{
     const id=recId(k),kDept=lid(k,F.kpi.dept);
-    const typeOpts=optList(CH.kpiType).map(o=>`<option value="${o.v}" ${k[F.kpi.ktype]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
-    const aggOpts=optList(CH.aggRule).map(o=>`<option value="${o.v}" ${k[F.kpi.agg]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
-    const layerOpts=optList(CH.kpiLayer).map(o=>`<option value="${o.v}" ${k[F.kpi.layer]===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
-    const funcOpts=procFuncOpts(kDept,lid(k,F.kpi.func));
+    // An unset value gets a "— not set —" option; without it the browser shows the first choice as if it were saved.
+    const unset=v=>(v==null||v==='')?'<option value="" selected>— not set —</option>':'';
+    const choiceOpts=(map,v)=>unset(v)+optList(map).map(o=>`<option value="${o.v}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+    const typeOpts=choiceOpts(CH.kpiType,k[F.kpi.ktype]);
+    const aggOpts=choiceOpts(CH.aggRule,k[F.kpi.agg]);
+    const layerOpts=choiceOpts(CH.kpiLayer,k[F.kpi.layer]);
+    const funcOpts=unset(lid(k,F.kpi.func))+procFuncOpts(kDept,lid(k,F.kpi.func));
     /* Process lookup: shows the process currently linked to this KPI, list limited to strategy_process
        records in the SAME Department as the KPI (always keeps the current selection visible even if it
        no longer matches, matching procOptsFiltered's existing convention). */
@@ -2022,12 +2045,13 @@ function setupKpiTableHtml(){
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
       <td><select onchange="setupKcSetLookup('${id}','func','${T.func}',this.value)">${funcOpts}</select></td>
-      <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts||'<option value="">No process in this department</option>'}</select></td>
+      <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts?unset(lid(k,F.kpi.process))+procOpts:'<option value="">No process in this department</option>'}</select></td>
     </tr>`;
   }).join('');
   return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
 }
 async function setupKcSetChoice(id,fieldKey,val){
+  if(val==='')return;
   const field=F.kpi[fieldKey];
   try{
     await U(T.kpi,id,{[field]:+val});
@@ -2113,7 +2137,7 @@ function setupBindAddModal(){
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
-      <button class="btn primary" onclick="setupBindAdd()">Create Binding</button>
+      <button class="btn primary" onclick="once(this,setupBindAdd)">Create Binding</button>
     </div>
   </div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
@@ -2151,7 +2175,7 @@ async function setupBindSet(id,fieldKey,val){
 }
 function setupBindDel(id){
   confirmModal('Remove this binding?','This driver relationship will be permanently deleted.','Remove',async()=>{
-    try{ await D(T.driver,id); _bindCache.bindings=(_bindCache.bindings||[]).filter(b=>recId(b)!==id); toast('Removed','Binding deleted'); }
+    try{ await D(T.driver,id); _bindCache.bindings=(_bindCache.bindings||[]).filter(b=>recId(b)!==id); memoForget(_bindCache); memoForget(_kpiCache); toast('Removed','Binding deleted'); }
     catch(e){ toast('Delete failed',(e&&e.message)||'',true); }
     const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();
   });
@@ -2323,7 +2347,7 @@ function linkCfg(kind){
   };
 }
 function linkHead(cfg,numCols){
-  return `<tr><th>${esc(cfg.aHead)}</th><th></th><th>${esc(cfg.bHead)}</th>${cfg.buLookup?'<th>Business Unit</th>':''}${numCols.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('')}</tr>`;
+  return `<tr><th>${esc(cfg.aHead)}</th><th></th><th>${esc(cfg.bHead)}</th>${cfg.buLookup?'<th>Business Unit</th>':''}${numCols.map(f=>`<th style="text-align:right">${esc(f.label)}</th>`).join('')}<th></th></tr>`;
 }
 function linkTableHtml(kind){
   const cfg=linkCfg(kind);
@@ -2335,7 +2359,7 @@ function linkTableHtml(kind){
   if(cfg.idSet) rows=rows.filter(r=>cfg.idSet.has(lid(r,cfg.aLookup)));
   if(APP._suBu&&cfg.buLookup) rows=rows.filter(r=>lid(r,cfg.buLookup)===APP._suBu);
   const numCols=NUMFLD[cfg.ent]||[];
-  const colspan=3+(cfg.buLookup?1:0)+numCols.length;
+  const colspan=4+(cfg.buLookup?1:0)+numCols.length;
   if(!rows.length){
     // Distinguish "genuinely no links exist anywhere" from "links exist, just not for this scope"
     // — the second case reads exactly like data loss if it just says "No links yet", which is
@@ -2349,7 +2373,7 @@ function linkTableHtml(kind){
     const id=recId(r);
     const numCells=numCols.map(f=>`<td style="text-align:right"><input type="number" value="${r[f.name]!=null?r[f.name]:''}" style="max-width:90px" onchange="linkSetNum('${cfg.ent}','${id}','${f.name}',this.value,'${cfg.cacheKey}')"></td>`).join('');
     const buCell=cfg.buLookup?`<td>${esc(buLabel(lid(r,cfg.buLookup)))}</td>`:'';
-    return `<tr><td>${esc(cfg.aName(lid(r,cfg.aLookup)))}</td><td style="text-align:center;color:var(--text-muted);font-size:11.5px">${cfg.arrow}</td><td>${esc(cfg.bName(lid(r,cfg.bLookup)))}</td>${buCell}${numCells}</tr>`;
+    return `<tr><td>${esc(cfg.aName(lid(r,cfg.aLookup)))}</td><td style="text-align:center;color:var(--text-muted);font-size:11.5px">${cfg.arrow}</td><td>${esc(cfg.bName(lid(r,cfg.bLookup)))}</td>${buCell}${numCells}<td style="text-align:right"><button class="lnk-del" onclick="linkDel('${cfg.ent}','${id}','${cfg.cacheKey}')">remove</button></td></tr>`;
   }).join('');
   const countTxt=rows.length===allRows.length?`${rows.length} link(s)`:`${rows.length} of ${allRows.length} link(s) — scope-filtered`;
   return `<div class="table-wrap"><table><thead>${linkHead(cfg,numCols)}</thead><tbody>${trs}</tbody></table><div class="table-foot">${esc(countTxt)}</div></div>`;
@@ -2364,7 +2388,7 @@ async function linkSetNum(ent,id,field,val,cacheKey){
 }
 function linkDel(ent,id,cacheKey){
   confirmModal('Remove this link?','This organization linkage will be permanently deleted.','Remove',async()=>{
-    try{ await rawDelete(ent,id); _orgLinkCache[cacheKey]=(_orgLinkCache[cacheKey]||[]).filter(r=>recId(r)!==id); toast('Removed','Link deleted'); }
+    try{ await rawDelete(ent,id); _orgLinkCache[cacheKey]=(_orgLinkCache[cacheKey]||[]).filter(r=>recId(r)!==id); memoForget(_orgLinkCache); toast('Removed','Link deleted'); }
     catch(e){ toast('Delete failed',(e&&e.message)||'',true); }
     const sec=LINK_SECTION[cacheKey]; const el=sec&&document.getElementById(sec.id); if(el)el.innerHTML=linkTableHtml(sec.kind);
   });
@@ -2394,7 +2418,7 @@ function orgLinkAddModal(kind){
     ${numFields}
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
-      <button class="btn primary" onclick="orgLinkAdd('${kind}')">Create Link</button>
+      <button class="btn primary" onclick="once(this,orgLinkAdd,'${kind}')">Create Link</button>
     </div>
   </div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
@@ -2412,7 +2436,7 @@ async function orgLinkAdd(kind){
   (NUMFLD[cfg.ent]||[]).forEach((f,i)=>{ const v=gv('ol_num'+i); if(v!=='')p[f.name]=+v; });
   try{
     const newId=await rawCreate(cfg.ent,p);
-    closeOverlay(); toast('Linked','Created '+cfg.ent+' record '+newId);
+    closeOverlay(); toast('Linked',cfg.aHead+' → '+cfg.bHead+' link created');
     console.log('[Org Linkage] created',cfg.ent,newId,p);
     memoForget(_orgLinkCache); await viewSetupOrgLinkage();
   }catch(e){ toast('Save failed',(e&&e.message)||'',true); console.error('[Org Linkage] create failed',cfg.ent,p,e); }
@@ -2641,7 +2665,7 @@ _dispose.push(function(){window.removeEventListener('hashchange',render);});
 async function viewSnapshot(sid){
   const sn=await G(T.snapshot,sid);if(!sn){toast('Not found','',true);return;}
   const pretty=j=>{try{return esc(JSON.stringify(JSON.parse(j||'[]'),null,2));}catch(e){return esc(j||'(empty)');}};
-  drawer('Snapshot — '+esc(fv(sn,F.snap.type)||''),'Immutable capture of the process at this redesign step.',
+  drawer('Snapshot — '+(fv(sn,F.snap.type)||''),'Immutable capture of the process at this redesign step.',
     `<h4 style="margin:4px 0 6px">Activities</h4><pre class="snap-json">${pretty(sn[F.snap.acts])}</pre>
      <h4 style="margin:14px 0 6px">KPIs</h4><pre class="snap-json">${pretty(sn[F.snap.kpis])}</pre>
      <h4 style="margin:14px 0 6px">Roles</h4><pre class="snap-json">${pretty(sn[F.snap.roles])}</pre>`, true);
@@ -2757,6 +2781,8 @@ async function boot(){
     try{bind("KCOLS", KCOLS);}catch(e){}
     try{bind("exportKpis", exportKpis);}catch(e){}
     try{bind("triggerKpiImport", triggerKpiImport);}catch(e){}
+    try{bind("cancelImport", cancelImport);}catch(e){}
+    try{bind("setKview", setKview);}catch(e){}
     try{bind("importProgressModal", importProgressModal);}catch(e){}
     try{bind("updateImportProgress", updateImportProgress);}catch(e){}
     try{bind("finishImportProgress", finishImportProgress);}catch(e){}
