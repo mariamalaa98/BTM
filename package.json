@@ -9,7 +9,9 @@
     "push": "power-apps push --non-interactive --solution-id 63abeff9-c3a2-43db-8cb0-187b60bb2ada",
     "preview": "vite preview",
     "lint": "eslint . --ext .ts,.tsx",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test",
+    "test:e2e:report": "playwright show-report"
   },
   "dependencies": {
     "@microsoft/power-apps": "^1.6.0",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@microsoft/power-apps-cli": "0.15.3",
+    "@playwright/test": "^1.49.1",
     "@types/node": "^26.2.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",

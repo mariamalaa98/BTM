@@ -1,0 +1,71 @@
+import { test, expect, open, goHash } from "./fixtures";
+
+test.describe("App shell & navigation", () => {
+  test("boots connected and shows the signed-in user", async ({ page }) => {
+    await open(page, "#/setup/kpis");
+    await expect(page.locator(".app-title")).toHaveText("Business Transformation Manager");
+    await expect(page.locator(".profile-chip")).toContainText("E2E Tester");
+    await expect(page.locator(".profile-chip")).toContainText("e2e.tester@example.com");
+    await expect(page.locator("#env-tag")).toBeHidden();
+    await expect(page.getByText("Not connected to Dataverse")).toHaveCount(0);
+  });
+
+  test("an empty hash opens the KPI Catalogue", async ({ page }) => {
+    await open(page, "");
+    await expect(page).toHaveURL(/#\/setup\/kpis$/);
+    await expect(page.locator(".page-head h1")).toHaveText("KPI Catalogue");
+  });
+
+  test("an unknown route falls back to the KPI Catalogue", async ({ page }) => {
+    await open(page, "#/does/not/exist");
+    await expect(page).toHaveURL(/#\/setup\/kpis$/);
+  });
+
+  const pages = [
+    { label: "KPI Catalogue", hash: "#/setup/kpis", title: "KPI Catalogue" },
+    { label: "Driver Bindings", hash: "#/setup/bindings", title: "Driver Bindings" },
+    { label: "Org Linkage", hash: "#/setup/orglinkage", title: "Org Linkage" },
+    { label: "Processes", hash: "#/processes", title: "Processes" },
+    { label: "KPI Setup", hash: "#/kpis", title: "KPI Setup" },
+  ];
+
+  test("sidebar reaches every page and marks the current one", async ({ page }) => {
+    await open(page, "#/setup/kpis");
+    for (const p of pages) {
+      await page.locator(".side-item", { hasText: p.label }).click();
+      await expect(page).toHaveURL(new RegExp(p.hash.replace(/\//g, "\\/") + "$"));
+      await expect(page.locator(".page-head h1")).toHaveText(p.title);
+      await expect(page.locator(".side-item.is-current")).toHaveText(p.label);
+    }
+  });
+
+  test("Region and Business Unit filters only appear on pages that use them", async ({ page }) => {
+    await open(page, "#/setup/kpis");
+    await expect(page.locator("#ctxRegion")).toHaveCount(1);
+    await goHash(page, "#/setup/bindings");
+    await expect(page.locator("#ctxRegion")).toHaveCount(0);
+    await goHash(page, "#/setup/orglinkage");
+    await expect(page.locator("#ctxBu")).toHaveCount(1);
+    await goHash(page, "#/processes");
+    await expect(page.locator("#ctxRegion")).toHaveCount(0);
+  });
+
+  test("menu button collapses and reopens the sidebar", async ({ page }) => {
+    await open(page, "#/processes");
+    const toggle = page.locator(".nav-toggle");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(page.locator(".app-shell")).toHaveClass(/is-collapsed/);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(page.locator(".app-shell")).not.toHaveClass(/is-collapsed/);
+  });
+
+  test("Setup pages open on the first department that has functions, and its first function", async ({ page }) => {
+    // "Account Management" sorts first but has no functions, so it is skipped.
+    await open(page, "#/setup/bindings");
+    await expect(page.locator("#ctxDept")).toHaveValue(/.+/);
+    await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxDept") }).locator(".cmb-input")).toHaveValue("Finance");
+    await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxFunc") }).locator(".cmb-input")).toHaveValue("Accounting");
+  });
+});

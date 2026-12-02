@@ -851,8 +851,10 @@ function applyScope(page){
   APP._suBu=s.bu;
 }
 function navPrefKey(){ return 'btm.navOpen.'+(APP.userId||'signed-out'); }
+/* On a phone-width screen the menu covers the page, so it starts closed there. */
+function isNarrowScreen(){ try{ return window.matchMedia('(max-width:620px)').matches; }catch(e){ return false; } }
 function restoreNavOpen(){
-  APP._navOpen=true;
+  APP._navOpen=!isNarrowScreen();
 }
 function rememberNavOpen(){
   try{ localStorage.setItem(navPrefKey(), APP._navOpen?'1':'0'); }catch(e){}
@@ -965,7 +967,8 @@ function processDrawer(p){
   const sub=p[F.proc.cls]===620930001;
   APP._procEditId=id;
   const funcId0=lid(p,F.proc.func)||APP.ctx.func||'';
-  const deptId0=lid(p,F.proc.dept)||APP.ctx.dept||'';
+  // Never leave Department blank: a blank one lists every function while the select shows its first option.
+  const deptId0=lid(p,F.proc.dept)||APP.ctx.dept||funcDeptOf(funcId0)||firstDeptWithFuncs();
   drawer(id?'Edit Process':'New Process','A Sub inherits name, Sector and Description from its Main.',`
    <div class="form-grid">
      <div class="field"><span>Department <b>*</b></span><select id="f_dept" onchange="refreshProcFunc()">${refOpts(T.dept,deptId0)}</select></div>
@@ -992,6 +995,8 @@ function refreshProcParent(){
   if(h&&h.value&&!SS_OPTS['f_parent'].some(o=>o.id===h.value)){h.value='';const q=document.getElementById('f_parent_q');if(q)q.value='';}
   ssHide('f_parent');
 }
+function funcDeptOf(funcId){const f=funcId&&(CACHE.func||[]).find(x=>recId(x)===funcId);return f?(lid(f,F.funcDept)||''):'';}
+function firstDeptWithFuncs(){const d=(CACHE.dept||[]).find(x=>(CACHE.func||[]).some(f=>lid(f,F.funcDept)===recId(x)))||(CACHE.dept||[])[0];return d?recId(d):'';}
 /* Functions filtered to the chosen Department (keeps the current value visible) */
 function procFuncOpts(deptId,selected){
   return (CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId||recId(f)===selected)
@@ -1018,6 +1023,7 @@ async function saveProcess(id){
   const seq=+seqRaw;
   if(cls===620930001&&!parentId){toast('Parent process required','Pick a main process in the same function',true);return;}
   if(!v('f_dept')||!funcId){toast('Department and Function required','',true);return;}
+  if(funcDeptOf(funcId)&&funcDeptOf(funcId)!==v('f_dept')){toast('Function not in department','Pick a function that belongs to the selected department',true);return;}
   if(!v('f_role')){toast('Owner Role required','',true);return;}
   if(!v('f_desc').trim()){toast('Description required','A process needs a description (BRL-BTM-02)',true);return;}
   // sequence must be unique — among mains in the same function, or among sibling subs of the same main
@@ -1874,7 +1880,8 @@ function ensureSetupScope(){
   if(!(PAGE_SCOPE[_activeNav]||{}).required) return;
   const bucket=scopeBucket(_activeNav);
   if(!(bucket&&bucket.pinned)){
-    if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=recId(CACHE.dept[0]);
+    // Open on the first department that has functions; one without functions can only show empty lists.
+    if(!APP.ctx.dept && (CACHE.dept||[]).length) APP.ctx.dept=firstDeptWithFuncs();
   }
   if(APP.ctx.dept){
     const funcs=(CACHE.func||[]).filter(f=>lid(f,F.funcDept)===APP.ctx.dept);
@@ -2636,6 +2643,7 @@ function shellFor(active){
   if(_forceShell||_activeNav!==active||!$('#view')){
     _forceShell=false;
     if(_activeNav && _activeNav!==active && PAGE_SCOPE[_activeNav]) persistScope(_activeNav);
+    if(_activeNav && _activeNav!==active && isNarrowScreen()) APP._navOpen=false;   // picking a page closes the phone menu
     _activeNav=active;
     applyScope(active);
     if((PAGE_SCOPE[active]||{}).required) ensureSetupScope();
