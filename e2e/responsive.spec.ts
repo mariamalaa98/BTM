@@ -19,6 +19,8 @@ test.describe("Responsive layout", () => {
     await page.setViewportSize({ width: 768, height: 900 });
     await open(page, "#/setup/kpis");
     await setScope(page, undefined, "Revenue Cycle");
+    await page.locator("#setup-kpi-body tr", { hasText: "Collection Rate" }).getByRole("button", { name: "Edit" }).click();
+    await expect(page.locator("#setup-kpi-body tr.kc-editing td .cmb")).toHaveCount(5);
     const widths = await page.locator("#setup-kpi-body td .cmb").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
     expect(Math.min(...widths)).toBeGreaterThanOrEqual(140);
 

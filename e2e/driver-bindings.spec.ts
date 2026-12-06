@@ -45,9 +45,7 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await create.click();
       await expect(errorToast(page, "Weight required")).toBeVisible();
 
-      await page.locator("#sb_weight").fill("25");
-      await create.click();
-      await expect(errorToast(page, "Investigation order required")).toBeVisible();
+      await expect(overlay(page).locator("#sb_order")).toHaveCount(0);
       expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
     });
 
@@ -56,20 +54,18 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await pick(page, "#sb_driver", "Denial Rate");
       await pick(page, "#sb_dir", "Negative");
       await page.locator("#sb_weight").fill("25");
-      await page.locator("#sb_order").fill("2");
       await overlay(page).getByRole("button", { name: "Create Binding" }).click();
       await expect(toast(page, "Added")).toBeVisible();
       await expect(page.locator(".modal-overlay")).toHaveCount(0);
       await expect(page.locator("#setup-bind-body tbody tr")).toHaveCount(2);
       const created = (await dv.rows("btm_kpidriverbinding")).find((r) => r._btm_driverkpi_value === ID.kpiDenial);
-      expect(created).toMatchObject({ _btm_kpi_value: ID.kpiCollection, btm_impactdirection: 2, btm_driverweight: 25, btm_investigationorder: 2 });
+      expect(created).toMatchObject({ _btm_kpi_value: ID.kpiCollection, btm_impactdirection: 2, btm_driverweight: 25 });
     });
 
     test("double-clicking Create makes only one binding", async ({ page, dv }) => {
       await pick(page, "#sb_kpi", "Collection Rate");
       await pick(page, "#sb_driver", "Denial Rate");
       await page.locator("#sb_weight").fill("10");
-      await page.locator("#sb_order").fill("3");
       await overlay(page).getByRole("button", { name: "Create Binding" }).dblclick();
       await expect(toast(page, "Added")).toBeVisible();
       expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(2);
@@ -80,7 +76,6 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await pick(page, "#sb_kpi", "Collection Rate");
       await pick(page, "#sb_driver", "Denial Rate");
       await page.locator("#sb_weight").fill("10");
-      await page.locator("#sb_order").fill("3");
       await overlay(page).getByRole("button", { name: "Create Binding" }).click();
       await expect(errorToast(page, "Save failed")).toContainText("Network error");
       await expect(overlay(page)).toBeVisible();

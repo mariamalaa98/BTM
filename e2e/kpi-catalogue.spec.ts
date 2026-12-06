@@ -1,4 +1,14 @@
 import { test, expect, open, setScope, pick, toast, errorToast, overlay, ID } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+/** Unlocks one catalogue row for editing (rows are read-only until their Edit is clicked). */
+const unlock = async (page: Page, kpi: string) => {
+  await page.locator("#setup-kpi-body tr", { hasText: kpi }).getByRole("button", { name: "Edit" }).click();
+  const row = page.locator("#setup-kpi-body tr.kc-editing", { hasText: kpi });
+  await expect(row).toBeVisible();
+  return row;
+};
+const step = (page: Page, name: string) => overlay(page).locator(".steps button", { hasText: name }).click();
 
 test.describe("1 · Setup — KPI Catalogue", () => {
   test.beforeEach(async ({ page }) => {
@@ -15,7 +25,13 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     const body = page.locator("#setup-kpi-body");
     await expect(body.locator("tbody tr")).toHaveCount(4);
     await expect(body.locator(".table-foot")).toHaveText("4 KPI(s)");
-    const row = body.locator("tr", { hasText: "Collection Rate" });
+    // View mode: values are shown as plain text, nothing is editable.
+    const locked = body.locator("tr", { hasText: "Collection Rate" });
+    await expect(locked.locator("td").nth(1)).toHaveText("Outcome");
+    await expect(locked.locator("td").nth(2)).toHaveText("Percentage");
+    await expect(locked.locator("td").nth(3)).toHaveText("Effect");
+    await expect(body.locator("select, input")).toHaveCount(0);
+    const row = await unlock(page, "Collection Rate");
     await expect(row.locator("select").nth(0)).toHaveValue("620930000"); // Type: Outcome
     await expect(row.locator("select").nth(1)).toHaveValue("989230000"); // Aggregation: Percentage
     await expect(row.locator("select").nth(2)).toHaveValue("3"); // Layer: Effect
@@ -23,7 +39,9 @@ test.describe("1 · Setup — KPI Catalogue", () => {
 
   test("empty Type / Aggregation / Layer / Process show '— not set —' instead of a fake value", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
-    const row = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
+    const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
+    for (const i of [1, 2, 3, 5]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
+    const row = await unlock(page, "Unclassified KPI");
     for (const i of [0, 1, 2, 4]) {
       await expect(row.locator("select").nth(i)).toHaveValue("");
       await expect(row.locator("select").nth(i).locator("option:checked")).toHaveText("— not set —");
@@ -32,17 +50,30 @@ test.describe("1 · Setup — KPI Catalogue", () => {
 
   test("changing a cell saves immediately", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
-    const row = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
+    const row = await unlock(page, "Unclassified KPI");
     await pick(page, row.locator("select").nth(2), "Driver");
     await expect(toast(page, "Saved")).toBeVisible();
     expect((await dv.find("strategy_kpis", ID.kpiBlank))?.btm_kpilayer).toBe(2);
-    await expect(page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" }).locator("select").nth(2)).toHaveValue("2");
+    // The row stays unlocked after a save; Done locks it again and shows the new value.
+    await expect(row.locator("select").nth(2)).toHaveValue("2");
+    await row.getByRole("button", { name: "Done" }).click();
+    const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
+    await expect(locked.locator("td").nth(3)).toHaveText("Driver");
+    await expect(page.locator("#setup-kpi-body select")).toHaveCount(0);
+  });
+
+  test("only one row is editable at a time", async ({ page }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    await unlock(page, "Collection Rate");
+    await unlock(page, "Unclassified KPI");
+    await expect(page.locator("#setup-kpi-body tr.kc-editing")).toHaveCount(1);
+    await expect(page.locator("#setup-kpi-body tr.kc-editing")).toContainText("Unclassified KPI");
   });
 
   test("a failed cell save tells the user", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
     await dv.failNext("update", "strategy_kpis", "Privilege check failed");
-    const row = page.locator("#setup-kpi-body tr", { hasText: "Collection Rate" });
+    const row = await unlock(page, "Collection Rate");
     await pick(page, row.locator("select").nth(1), "Value", { verify: false });
     await expect(errorToast(page, "Save failed")).toContainText("Privilege check failed");
     expect((await dv.find("strategy_kpis", ID.kpiCollection))?.strategy_aggregatetype).toBe(989230000);
@@ -106,6 +137,78 @@ test.describe("1 · Setup — KPI Catalogue", () => {
       await overlay(page).getByRole("button", { name: "Cancel" }).click();
       await expect(page.locator(".modal-overlay")).toHaveCount(0);
       expect(await dv.rows("pm_orgoutput")).toHaveLength(1);
+    });
+  });
+
+  test.describe("KPI Setup inside the catalogue", () => {
+    test.beforeEach(async ({ page }) => {
+      await setScope(page, undefined, "Revenue Cycle");
+    });
+
+    test("+ New KPI opens the KPI builder and the new KPI appears in the catalogue", async ({ page, dv }) => {
+      await page.getByRole("button", { name: "+ New KPI" }).click();
+      await expect(overlay(page).locator("h2")).toHaveText("New KPI");
+      await page.locator("#k_name").fill("First Pass Claim Rate");
+      await page.locator("#k_bname").fill("Clean claims");
+      await page.locator("#k_def").fill("Claims accepted on first submission");
+      await step(page, "Process & Paths");
+      await pick(page, "#k_proc", "Claims Submission");
+      await step(page, "Formula");
+      await page.locator("#k_formula").fill("Accepted / Submitted");
+      await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+      await expect(toast(page, "Draft saved")).toBeVisible();
+      await expect(page).toHaveURL(/#\/setup\/kpis$/);
+      await expect(page.locator(".page-head h1")).toHaveText("KPI Catalogue");
+      await expect(page.locator("#setup-kpi-body tbody tr")).toHaveCount(5);
+      await expect(page.locator("#setup-kpi-body")).toContainText("First Pass Claim Rate");
+      const kpi = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "First Pass Claim Rate");
+      expect(kpi).toMatchObject({ btm_status: 1, _strategy_function_value: ID.funcRevenue });
+    });
+
+    test("List / Hierarchy tabs switch views inside the catalogue", async ({ page }) => {
+      const tabs = page.locator(".page-head .view-toggle button");
+      await expect(tabs).toHaveText(["List", "Hierarchy"]);
+      await expect(tabs.filter({ hasText: "List" })).toHaveClass(/active/);
+
+      await tabs.filter({ hasText: "Hierarchy" }).click();
+      await expect(page).toHaveURL(/#\/setup\/kpis\/hierarchy$/);
+      await expect(page.locator(".page-head h1")).toHaveText("KPI Catalogue");
+      await expect(page.locator(".side-item.is-current")).toHaveText("KPI Catalogue");
+      await expect(tabs.filter({ hasText: "Hierarchy" })).toHaveClass(/active/);
+      await expect(page.locator(".hier-node")).toHaveCount(4);
+      await expect(page.getByRole("button", { name: "+ New KPI" })).toBeVisible();
+
+      // Double-clicking a KPI opens it in the catalogue.
+      await page.locator(`.hier-node[data-kpi-id="${ID.kpiCollection}"]`).dblclick();
+      await expect(page).toHaveURL(new RegExp("#/setup/kpis/" + ID.kpiCollection + "$"));
+      await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
+
+      await page.goBack();
+      await page.locator(".page-head .view-toggle button", { hasText: "List" }).click();
+      await expect(page).toHaveURL(/#\/setup\/kpis$/);
+      await expect(page.locator("#setup-kpi-body tbody tr")).toHaveCount(4);
+    });
+
+    test("View opens the KPI page without leaving the catalogue, and Back returns", async ({ page }) => {
+      await page.locator("#setup-kpi-body tr", { hasText: "Collection Rate" }).getByRole("button", { name: "View" }).click();
+      await expect(page).toHaveURL(new RegExp("#/setup/kpis/" + ID.kpiCollection + "$"));
+      await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
+      await expect(page.locator(".side-item.is-current")).toHaveText("KPI Catalogue");
+      await page.getByRole("button", { name: "← Back to KPI Catalogue" }).click();
+      await expect(page).toHaveURL(/#\/setup\/kpis$/);
+      await expect(page.locator("#setup-kpi-body tbody tr")).toHaveCount(4);
+    });
+
+    test("All fields on an unlocked row opens the KPI builder; saving returns to the catalogue", async ({ page, dv }) => {
+      const row = await unlock(page, "Collection Rate");
+      await row.getByRole("button", { name: "All fields" }).click();
+      await expect(overlay(page).locator(".kpi-editing-banner")).toContainText("Collection Rate");
+      await page.locator("#k_name").fill("Collection Rate (Net)");
+      await overlay(page).getByRole("button", { name: "Save", exact: true }).click();
+      await expect(toast(page, "Saved")).toBeVisible();
+      await expect(page).toHaveURL(/#\/setup\/kpis$/);
+      await expect(page.locator("#setup-kpi-body")).toContainText("Collection Rate (Net)");
+      expect((await dv.find("strategy_kpis", ID.kpiCollection))?.strategy_name).toBe("Collection Rate (Net)");
     });
   });
 });

@@ -1278,6 +1278,9 @@ async function doPcrReject(pid,cid){const c=document.getElementById('pcr_rej').v
 /* ============================================================================
    KPI SETUP
    ============================================================================ */
+// The BI Review tab on KPI Setup is hidden. The BI review itself still runs from each KPI's page (Submit / Open BI Review).
+const SHOW_BI_TAB=false;
+const biTab=(active,label)=>SHOW_BI_TAB?`<button class="${active?'active':''}" onclick="setKview('review')">${label||'BI Review'}</button>`:'';
 /* The #/kpis/hierarchy route forces the Hierarchy view on every render, so leaving it must change the hash. */
 function setKview(v){
   APP._kview=v;
@@ -1286,9 +1289,9 @@ function setKview(v){
 }
 async function viewKpis(){
   if(APP._kview==='hierarchy')return viewKpiHierarchy();
-  const review=APP._kview==='review';
+  const review=SHOW_BI_TAB&&APP._kview==='review';
   if(!review && !APP.ctx.dept){
-    const toggle=`<div class="view-toggle"><button class="active" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button><button onclick="setKview('review')">BI Review</button></div>`;
+    const toggle=`<div class="view-toggle"><button class="active" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button>${biTab(false)}</div>`;
     const body=`<div class="kpi-toolbar">${toggle}<span style="font-size:11.5px;color:var(--text-muted)">Select a Department in the context bar to load its KPIs</span></div><div class="empty">▦<strong>Select a Department</strong><span>Set a Department in the context bar above to load and browse its KPI list.</span></div>`;
     $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
     return;
@@ -1309,7 +1312,7 @@ async function viewKpis(){
   const all=_kpiCache.rows||[];
   const cnt=v=>all.filter(k=>k[F.kpi.status]===v).length;
   const need=biReviewSet(all); const nc=need.length; const npct=all.length?Math.round(nc/all.length*100):0;
-  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button><button class="${review?'active':''}" onclick="setKview('review')">BI Review${nc?` (${nc})`:''}</button></div>`;
+  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button>${biTab(review,'BI Review'+(nc?` (${nc})`:''))}</div>`;
   const summary=`<div class="kpi-summary"><div><span>Total</span><strong>${all.length}</strong></div><div><span>Active</span><strong>${cnt(3)}</strong></div><div><span>Needs BI Review</span><strong>${nc} <em style="font-style:normal;font-size:12px;color:var(--warning)">(${npct}%)</em></strong></div><div><span>Draft</span><strong>${cnt(1)}</strong></div></div>`;
   const io=review?'':`<button class="btn sm" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn sm" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
   const body=summary+`<div class="kpi-toolbar">${searchField('kpiSearch',APP._ksearch,'Search KPI by name or code…','kpiSearch')}${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
@@ -1442,10 +1445,13 @@ function biMarkModal(total){
 async function viewKpiHierarchy(){
   loading();
   _hierFocusId=null;_hierEdgesData=[];
-  const toggle=`<div class="view-toggle"><button onclick="setKview('list')">List</button><button class="active">Hierarchy</button><button onclick="setKview('review')">BI Review</button></div>`;
-  const head=(inner)=>$('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Hierarchy','',toggle)+inner;
+  const cat=fromCatalogue();
+  const toggle=`<div class="view-toggle"><button onclick="setKview('list')">List</button><button class="active">Hierarchy</button>${biTab(false)}</div>`;
+  const head=(inner)=>$('#view').innerHTML=(cat?pageHead('1 · Setup','KPI Catalogue','Driver hierarchy of the KPIs in scope.',KCAT_TOGGLE(true)+KCAT_ACTIONS):pageHead('Foundation · KPI Dictionary','KPI Hierarchy','',toggle))+inner;
   try{
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
+    // Same inclusive Region rule as the catalogue list: a KPI with no Region belongs to every Region.
+    if(cat&&APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
     const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value`;
     const [all,drv]=await Promise.all([
       L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
@@ -1538,7 +1544,7 @@ function hierNodeClick(e,id){
 function hierNodeDblClick(e,id){
   e.stopPropagation();
   if(_hierClickTimer){clearTimeout(_hierClickTimer);_hierClickTimer=null;}
-  go('#/kpis/'+id);
+  go((fromCatalogue()?'#/setup/kpis/':'#/kpis/')+id);
 }
 function toggleHierFocus(id){
   _hierFocusId=(_hierFocusId===id)?null:id;
@@ -1596,6 +1602,7 @@ document.addEventListener('mousemove',e=>{
   _hierDrag.el.scrollTop=_hierDrag.st-dy;
 });
 document.addEventListener('mouseup',()=>{ if(_hierDrag){_hierDrag.el.classList.remove('dragging');_hierDrag=null;} });
+const fromCatalogue=()=>(location.hash||'').indexOf('#/setup/kpis')===0;
 async function viewKpi(id){
   loading();
   const k=await G(T.kpi,id);if(!k){$('#view').innerHTML='<div class="empty">Not found</div>';return;}
@@ -1609,7 +1616,7 @@ async function viewKpi(id){
   const biDone=k[F.kpi.src]!=null&&k[F.kpi.dsfact]&&k[F.kpi.region]!=null&&k[F.kpi.level]!=null;
   const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:var(--text-muted)">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
   const kEdit=Object.assign({__id:id},k);
-  $('#view').innerHTML=`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>
+  $('#view').innerHTML=`${fromCatalogue()?`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>`:`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>`}
     <div class="record-head"><div><div class="eyebrow">KPI · Layer ${esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
       <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${statusBadge(st)}</div>
       <div class="head-actions">${k[F.kpi.status]===1?`<button class="btn primary" onclick="submitKpi('${id}')">Submit for BI Review</button>`:''}<button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
@@ -1618,10 +1625,10 @@ async function viewKpi(id){
       <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
         <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd><dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
         <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd><dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>
-        <dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd><dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
-      <div class="surface"><h3>Scope &amp; RACI</h3><dl class="details">
+        ${SHOW_THRESHOLDS?`<dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd>`:''}<dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
+      <div class="surface"><h3>${SHOW_RACI?'Scope &amp; RACI':'Scope'}</h3><dl class="details">
         <dt>Department</dt><dd>${esc(lnm(k,F.kpi.dept))}</dd><dt>Function</dt><dd>${esc(lnm(k,F.kpi.func))}</dd><dt>Process</dt><dd>${esc(lnm(k,F.kpi.process)||'—')}</dd>
-        <dt>Owner (R)</dt><dd>${esc(lnm(k,F.kpi.owner)||'—')}</dd><dt>Function Owner (A)</dt><dd>${esc(lnm(k,F.kpi.fowner)||'—')}</dd></dl></div></div>
+        ${SHOW_RACI?`<dt>Owner (R)</dt><dd>${esc(lnm(k,F.kpi.owner)||'—')}</dd><dt>Function Owner (A)</dt><dd>${esc(lnm(k,F.kpi.fowner)||'—')}</dd>`:''}</dl></div></div>
     <div class="surface"><h3>BI / Measurement ${biDone?'<span class="badge teal" style="margin-left:6px"><i></i>Reviewed</span>':'<span class="badge amber" style="margin-left:6px"><i></i>Pending BI</span>'}</h3><dl class="details">
         <dt>Source System</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd><dt>Data Source (Fact)</dt><dd>${esc(k[F.kpi.dsfact]||'—')}</dd>
         <dt>Refresh Frequency</dt><dd>${esc(fv(k,F.kpi.ref)||'—')}</dd><dt>Measurement Frequency</dt><dd>${esc(fv(k,F.kpi.mfreq)||'—')}</dd>
@@ -1631,7 +1638,7 @@ async function viewKpi(id){
     <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir)||'—')}</td><td>${d[F.drv.weight]!=null?esc(d[F.drv.weight])+'%':'—'}</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
     <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:var(--text-faint)">→</span>'):'<span style="font-size:11px;color:var(--text-muted)">No path.</span>'}</div></div>
       <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:var(--text-muted)">None.</span>'}</div></div>
-    <div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op)||'')} ${r[F.rul.val]!=null?esc(r[F.rul.val]):''}${r[F.rul.dur]?' · '+esc(r[F.rul.dur]):''}</td><td>${esc(fv(r,F.rul.action)||'—')}</td><td>${esc(lnm(r,F.rul.owner)||'—')}</td><td>${r[F.rul.due]!=null?esc(r[F.rul.due])+'d':'—'}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`;
+    ${SHOW_THRESHOLDS?`<div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op)||'')} ${r[F.rul.val]!=null?esc(r[F.rul.val]):''}${r[F.rul.dur]?' · '+esc(r[F.rul.dur]):''}</td><td>${esc(fv(r,F.rul.action)||'—')}</td><td>${esc(lnm(r,F.rul.owner)||'—')}</td><td>${r[F.rul.due]!=null?esc(r[F.rul.due])+'d':'—'}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`:''}`;
 }
 function submitKpi(id){confirmModal('Submit for BI Review?','The KPI enters the BI Reviewer queue. BI will complete Source, Data Source, Frequencies, Region and KPI Level, then approve.','Submit',async()=>{
   try{
@@ -1694,12 +1701,17 @@ const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookup
   thresholds:[['k_sev','Threshold Severity']]
 };
 const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
+// RACI is hidden until the org design is finalised. Step numbers stay fixed, and role values already on a KPI are kept on save.
+const SHOW_RACI=false;
+// Thresholds & Decision Rules are hidden from KPI Setup the same way. Existing severity and rules are kept on save.
+const SHOW_THRESHOLDS=false;
+const KSTEPS=KTABS.map((n,i)=>({n,step:i+1})).filter(t=>(SHOW_RACI||t.n!=='RACI')&&(SHOW_THRESHOLDS||t.n!=='Thresholds & Rules'));
 const reqTabOf={k_name:1,k_bname:1,k_def:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
 
 /* BI-review mandatory (filled by BI on the review screen) — role lookups (Data Owner) excluded */
 const BIREQ=[['b_src','Source System'],['b_dsfact','Data Source (Fact)'],['b_ref','Refresh Frequency'],['b_mfreq','Measurement Frequency'],['b_tech','Tech Owner'],['b_region','Region'],['b_level','KPI Level']];
 
-const KDEFAULTS=()=>{const o={};o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;o[F.kpi.sev]=2;return o;};
+const KDEFAULTS=()=>{const o={};o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
 function newKpi(){
   if(!APP.ctx.dept||!APP.ctx.func){toast('Pick scope first','Set Department and Function in the context bar before creating a KPI',true);return;}
   APP._kediting=''; APP._kstep=1;
@@ -1735,7 +1747,8 @@ function kpiBuilder(){
   const step=APP._kstep||1; const d=APP._kdraft;
   const g=(f,fb)=>d[f]!==undefined&&d[f]!==null?d[f]:fb;
   const kdept=id?(d.__dept||APP.ctx.dept):APP.ctx.dept; const kfunc=id?(d.__func||APP.ctx.func):APP.ctx.func;
-  const bar=KTABS.map((n,i)=>`<button class="${step===i+1?'active':(step>i+1?'done':'')}" onclick="APP._kstep=${i+1};rebuildKpi()"><span>${i+1}</span>${n}</button>`).join('');
+  const bar=KSTEPS.map((t,i)=>`<button class="${step===t.step?'active':(step>t.step?'done':'')}" onclick="APP._kstep=${t.step};rebuildKpi()"><span>${i+1}</span>${t.n}</button>`).join('');
+  const pos=KSTEPS.findIndex(t=>t.step===step); const prev=KSTEPS[pos-1], next=KSTEPS[pos+1];
   const M='<b>*</b>';
   let f='';
   if(step===1) f=`<div class="form-grid">
@@ -1779,8 +1792,8 @@ function kpiBuilder(){
       `<select id="cf_role"><option value="">Role…</option>${refOpts(T.role,'')}</select><select id="cf_func"><option value="">Contributing function…</option>${refOpts(T.func,'')}</select><input id="cf_type" placeholder="How they contribute" style="max-width:180px"><button class="btn sm primary" onclick="addCross()">Add</button>`);
   drawer(id?('Edit KPI \u2014 '+(g(PRIMARY[T.kpi],'')||'')):'New KPI','Department & Function inherited from the context bar. Add related records on any tab — no need to save first.',
     `${id?`<div class="kpi-editing-banner">Editing KPI: <strong>${esc(g(PRIMARY[T.kpi],'')||'(unnamed)')}</strong>${g(F.kpi.code,'')?`<span class="mono">${esc(g(F.kpi.code,''))}</span>`:''}</div>`:''}<div class="steps">${bar}</div><div id="kstep-body">${f}</div>
-     <div class="form-actions"><button class="btn" ${step===1?'disabled':''} onclick="APP._kstep=${step-1};rebuildKpi()">← Back</button>
-     <div style="display:flex;gap:8px">${step<8?`<button class="btn" onclick="APP._kstep=${step+1};rebuildKpi()">Next →</button>`:''}<button class="btn primary" onclick="once(this,saveKpi)">${id?'Save':'Save Draft'}</button></div></div>`,true);
+     <div class="form-actions"><button class="btn" ${prev?'':'disabled'} onclick="APP._kstep=${prev?prev.step:step};rebuildKpi()">← Back</button>
+     <div style="display:flex;gap:8px">${next?`<button class="btn" onclick="APP._kstep=${next.step};rebuildKpi()">Next →</button>`:''}<button class="btn primary" onclick="once(this,saveKpi)">${id?'Save':'Save Draft'}</button></div></div>`,true);
 }
 function relatedSection(kind,title,cols,rows,addForm){
   const head=cols.map(c=>`<th>${c}</th>`).join('')+'<th></th>';
@@ -1821,7 +1834,8 @@ function gotoReqTab(idk){APP._kstep=reqTabOf[idk]||1;rebuildKpi();setTimeout(()=
 async function saveKpi(){
   collectKpi();const d=APP._kdraft;const id=APP._kediting||'';
   // mandatory validation (role lookups excluded by design)
-  for(const grp of Object.values(KREQ)) for(const [idk,label] of grp){
+  for(const [grpName,grp] of Object.entries(KREQ)) for(const [idk,label] of grp){
+    if(grpName==='thresholds'&&!SHOW_THRESHOLDS) continue;
     const fieldKey = ({k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_dsfact:F.kpi.dsfact})[idk];
     const lookKey = ({k_proc:'__proc'})[idk];
     const choKey = ({k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
@@ -1864,7 +1878,7 @@ async function saveKpi(){
     APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
     toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
     if(delFailed)toast('Some removals failed',delFailed+' related record(s) could not be deleted — open the KPI and remove them again',true);
-    if(id)viewKpi(id); else viewKpis();
+    if(location.hash==='#/setup/kpis'||location.hash==='#/setup/kpis/hierarchy')render(); else if(id)viewKpi(id); else viewKpis();
   }catch(e){toast('Save failed',(e&&e.message),true);}
 }
 
@@ -1944,13 +1958,18 @@ function setupKpiRows(){
 }
 
 /* -------- KPI Catalogue -------- */
+// The KPI Setup builder is also reached from here: + New KPI opens it for a new KPI, and each row's
+// View / Edit open the KPI's page or the builder in edit mode. KPI Setup itself is unchanged.
+const KCAT_TOGGLE=hier=>`<div class="view-toggle"><button class="${hier?'':'active'}" onclick="go('#/setup/kpis')">List</button><button class="${hier?'active':''}" onclick="go('#/setup/kpis/hierarchy')">Hierarchy</button></div>`;
+const KCAT_ACTIONS=`<button class="btn primary" onclick="newKpi()">+ New KPI</button><button class="btn" onclick="orgKpiModal()">Org KPI</button>`;
 async function viewSetupKpis(){
+  APP._kcEdit='';   // every visit opens in View mode
   await loadRefsIfNeeded();
   ensureSetupScope();
   // All departments is the cleared default. Fetching every KPI, then building an editable
   // row for each one, locks the page and the Power Platform calls behind it.
   if(!APP.ctx.dept){
-    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button>`)+
+    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+
       `<div class="empty">▦<strong>Select a Department</strong><span>All departments is the default. Choose one department above to load its KPIs.</span></div>`;
     return;
   }
@@ -1986,7 +2005,18 @@ async function viewSetupKpis(){
   const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately. KPI definitions apply to every Business Unit, so the Business Unit filter does not narrow this list.</div>
     <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
-  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',`<button class="btn" onclick="orgKpiModal()">Org KPI</button>`)+body;
+  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+body;
+}
+/* Hierarchy tab of the catalogue: the KPI Setup driver graph, in the catalogue's scope. */
+async function viewSetupKpiHierarchy(){
+  await loadRefsIfNeeded();
+  ensureSetupScope();
+  if(!APP.ctx.dept){
+    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Driver hierarchy of the KPIs in scope.',KCAT_TOGGLE(true)+KCAT_ACTIONS)+
+      `<div class="empty">▦<strong>Select a Department</strong><span>Choose one department above to graph its KPIs.</span></div>`;
+    return;
+  }
+  return viewKpiHierarchy();
 }
 function orgKpiModal(){
   closeOverlay();
@@ -2046,16 +2076,35 @@ function setupKpiTableHtml(){
        records in the SAME Department as the KPI (always keeps the current selection visible even if it
        no longer matches, matching procOptsFiltered's existing convention). */
     const procOpts=procOptsFiltered(kDept,'',lid(k,F.kpi.process),false,'');
-    return `<tr>
+    // Rows are read-only (View mode) until the row's Edit unlocks it; one row is editable at a time.
+    if(APP._kcEdit!==id){
+      const txt=v=>v?esc(v):'<span class="kc-unset">— not set —</span>';
+      const proc=lid(k,F.kpi.process);const procRec=proc&&(CACHE.process||[]).find(p=>recId(p)===proc);
+      return `<tr class="kc-locked">
+      <td><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</td>
+      <td>${txt(CH.kpiType[k[F.kpi.ktype]])}</td>
+      <td>${txt(CH.aggRule[k[F.kpi.agg]])}</td>
+      <td>${txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
+      <td>${txt(refName(T.func,lid(k,F.kpi.func)))}</td>
+      <td>${txt(procRec?nameOf(T.process,procRec)+' · '+(procIsSub(procRec)?'Sub':'Main'):'')}</td>
+      <td class="row-actions"><button class="btn sm" onclick="go('#/setup/kpis/${id}')">View</button><button class="btn sm" onclick="setupKcEdit('${id}')">Edit</button></td>
+    </tr>`;
+    }
+    return `<tr class="kc-editing">
       <td><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</td>
       <td><select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
       <td><select onchange="setupKcSetLookup('${id}','func','${T.func}',this.value)">${funcOpts}</select></td>
       <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts?unset(lid(k,F.kpi.process))+procOpts:'<option value="">No process in this department</option>'}</select></td>
+      <td class="row-actions"><button class="btn sm primary" onclick="setupKcEdit('')">Done</button><button class="btn sm" onclick="editKpi('${id}')" title="Open the KPI builder with every field">All fields</button></td>
     </tr>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+}
+function setupKcEdit(id){
+  APP._kcEdit=id||'';
+  const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();
 }
 async function setupKcSetChoice(id,fieldKey,val){
   if(val==='')return;
@@ -2140,7 +2189,6 @@ function setupBindAddModal(){
     <div class="form-grid">
       <div class="field"><span>Impact</span><select id="sb_dir">${dirOpts}</select></div>
       <div class="field"><span>Weight % <b>*</b></span><input id="sb_weight" type="number"></div>
-      <div class="field wide"><span>Investigation Order <b>*</b></span><input id="sb_order" type="number"></div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
@@ -2154,10 +2202,9 @@ async function setupBindAdd(){
   const kpi=gv('sb_kpi'),driver=gv('sb_driver');
   if(!kpi||!driver){toast('KPI and Driver required','',true);return;}
   if(kpi===driver){toast('Pick two different KPIs','',true);return;}
-  const weight=gv('sb_weight'),order=gv('sb_order');
+  const weight=gv('sb_weight');
   if(weight===''){toast('Weight required','',true);return;}
-  if(order===''){toast('Investigation order required','',true);return;}
-  const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;p[F.drv.order]=+order;
+  const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;
   Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,kpi),B(T.driver,F.drv.driver,T.kpi,driver));
   try{ await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); memoForget(_bindCache); await viewSetupBindings(); }
   catch(e){ toast('Save failed',(e&&e.message)||'',true); }
@@ -2618,6 +2665,8 @@ async function loadRefsIfNeeded(){ if(!(CACHE.dept||[]).length && HAS) await loa
    ROUTER + BOOT
    ============================================================================ */
 const ROUTES=[
+  [/^#\/setup\/kpis\/hierarchy$/,()=>{shellFor('setupKpis');viewSetupKpiHierarchy();}],
+  [/^#\/setup\/kpis\/(.+)$/,m=>{shellFor('setupKpis');viewKpi(m[1]);}],
   [/^#\/setup\/kpis$/,()=>{shellFor('setupKpis');viewSetupKpis();}],
   [/^#\/setup\/bindings$/,()=>{shellFor('setupBind');viewSetupBindings();}],
   [/^#\/setup\/orglinkage$/,()=>{shellFor('setupLinks');viewSetupOrgLinkage();}],
@@ -2894,6 +2943,7 @@ async function boot(){
     try{bind("orgKpiTypeChanged", orgKpiTypeChanged);}catch(e){}
     try{bind("orgKpiCreate", orgKpiCreate);}catch(e){}
     try{bind("setupKpiTableHtml", setupKpiTableHtml);}catch(e){}
+    try{bind("setupKcEdit", setupKcEdit);}catch(e){}
     try{bind("setupKcSetChoice", setupKcSetChoice);}catch(e){}
     try{bind("setupKcSetLookup", setupKcSetLookup);}catch(e){}
     try{bind("viewSetupBindings", viewSetupBindings);}catch(e){}

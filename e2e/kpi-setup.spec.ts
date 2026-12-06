@@ -34,7 +34,7 @@ test.describe("Foundation — KPI Setup list", () => {
     await expect(page.locator(".kpitree-node")).toContainText("Denial Rate & Rework");
   });
 
-  test("List / Hierarchy / BI Review switch, including back from Hierarchy", async ({ page }) => {
+  test("List / Hierarchy switch, including back from Hierarchy; no BI Review tab", async ({ page }) => {
     await setScope(page, "Finance");
     await page.locator(".view-toggle button", { hasText: "Hierarchy" }).click();
     await expect(page.locator(".page-head h1")).toHaveText("KPI Hierarchy");
@@ -44,9 +44,9 @@ test.describe("Foundation — KPI Setup list", () => {
     await expect(page.locator(".page-head h1")).toHaveText("KPI Setup");
     await expect(page.locator(".kpitree-node")).toHaveCount(4);
 
+    await expect(page.locator(".view-toggle button")).toHaveText(["List", "Hierarchy"]);
     await page.locator(".view-toggle button", { hasText: "Hierarchy" }).click();
-    await page.locator(".view-toggle button", { hasText: "BI Review" }).click();
-    await expect(page.locator("#kpi-body")).toContainText("need BI review");
+    await expect(page.locator(".view-toggle button")).toHaveText(["List", "Hierarchy"]);
   });
 
   test("the direct Hierarchy link can switch back to List", async ({ page }) => {
@@ -64,20 +64,10 @@ test.describe("Foundation — KPI Setup list", () => {
     await expect(page).toHaveURL(new RegExp(ID.kpiDenial));
     await expect(page.locator(".record-head h1")).toHaveText("Denial Rate & Rework");
   });
-
-  test("BI Review lists KPIs needing review and bulk-marks Drafts as Pending", async ({ page, dv }) => {
-    await setScope(page, "Finance");
-    await page.locator(".view-toggle button", { hasText: "BI Review" }).click();
-    await expect(page.locator("#kpi-body tbody tr")).toHaveCount(4);
-    await page.getByRole("button", { name: "Mark 1 missing as Pending BI Review" }).click();
-    await confirm(page, "Mark Pending");
-    await expect(toast(page, "Done")).toContainText("1 marked Pending BI Review");
-    expect((await dv.find("strategy_kpis", ID.kpiClaims))?.btm_status).toBe(2);
-  });
 });
 
 test.describe("Foundation — KPI detail & BI review", () => {
-  test("shows choice labels, drivers and decision rules", async ({ page }) => {
+  test("shows choice labels and drivers, but not thresholds or decision rules", async ({ page }) => {
     await open(page, "#/kpis/" + ID.kpiCollection);
     await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
     await expect(page.locator(".record-head .badge")).toHaveText("Active");
@@ -89,9 +79,9 @@ test.describe("Foundation — KPI detail & BI review", () => {
     await expect(drivers).toContainText("Claims Submitted");
     await expect(drivers).toContainText("Positive");
     await expect(drivers).toContainText("60%");
-    const rules = page.locator(".surface", { hasText: "Decision Rules" }).locator("tbody tr");
-    await expect(rules).toContainText("Below 80 · 2");
-    await expect(rules).toContainText("Investigate");
+    // Thresholds & Decision Rules are hidden from KPI Setup.
+    await expect(view).not.toContainText("Decision Rules");
+    await expect(view.locator("dt", { hasText: /^Threshold$/ })).toHaveCount(0);
     await expect(view).not.toContainText(/undefined|null%|nulld|NaN/);
   });
 
@@ -140,7 +130,28 @@ test.describe("Foundation — KPI detail & BI review", () => {
 });
 
 test.describe("Foundation — KPI builder", () => {
-  test("creates a KPI with a driver and a decision rule", async ({ page, dv }) => {
+  test("RACI and Thresholds & Rules are hidden: no steps, Next/Back skip them, detail shows no owners", async ({ page }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    const steps = overlay(page).locator(".steps button");
+    await expect(steps).toHaveCount(6);
+    await expect(steps.filter({ hasText: "RACI" })).toHaveCount(0);
+    await expect(steps.filter({ hasText: "Thresholds" })).toHaveCount(0);
+    await step(page, "Formula");
+    await overlay(page).getByRole("button", { name: "Next →" }).click();
+    await expect(overlay(page).locator(".steps button.active")).toContainText("Drivers");
+    await overlay(page).getByRole("button", { name: "← Back" }).click();
+    await expect(overlay(page).locator(".steps button.active")).toContainText("Formula");
+
+    await open(page, "#/kpis/" + ID.kpiCollection);
+    await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
+    await expect(page.locator(".surface h3", { hasText: "Scope" })).toHaveText("Scope");
+    await expect(page.locator("#view")).not.toContainText("RACI");
+    await expect(page.locator("#view")).not.toContainText("Owner (R)");
+  });
+
+  test("creates a KPI with a driver, without asking for a threshold", async ({ page, dv }) => {
     await open(page, "#/kpis");
     await setScope(page, "Finance", "Revenue Cycle");
     await page.getByRole("button", { name: "+ New KPI" }).click();
@@ -161,14 +172,6 @@ test.describe("Foundation — KPI builder", () => {
     await save.click();
     await expect(errorToast(page, "Missing required field")).toContainText("KPI Formula");
     await page.locator("#k_formula").fill("Accepted / Submitted");
-
-    await step(page, "Thresholds & Rules");
-    await page.locator("#ru_name").fill("Drop below 90");
-    await page.locator("#ru_val").fill("90");
-    await page.locator("#ru_dur").fill("1 week");
-    await page.locator("#ru_due").fill("3");
-    await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
-    await expect(overlay(page).locator(".rel-block tbody tr")).toContainText("Drop below 90");
 
     await step(page, "Drivers");
     // Only same-department KPIs are offered as drivers.
@@ -192,9 +195,9 @@ test.describe("Foundation — KPI builder", () => {
     const drv = (await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid);
     expect(drv).toHaveLength(1);
     expect(drv[0]).toMatchObject({ _btm_driverkpi_value: ID.kpiClaims, btm_driverweight: 70, btm_investigationorder: 1 });
-    const rules = (await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === kid);
-    expect(rules).toHaveLength(1);
-    expect(rules[0]).toMatchObject({ btm_thresholdvalue: 90, btm_duedays: 3 });
+    // No threshold is defaulted in and no decision rules are created.
+    expect(kpi?.btm_thresholdseverity ?? null).toBeNull();
+    expect((await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === kid)).toHaveLength(0);
   });
 
   test("editing a KPI and removing a driver deletes the binding", async ({ page, dv }) => {
@@ -210,6 +213,9 @@ test.describe("Foundation — KPI builder", () => {
     await expect(toast(page, "Saved")).toBeVisible();
     expect(await dv.find("btm_kpidriverbinding", ID.drvClaimsToCollection)).toBeNull();
     await expect(page.locator(".surface", { hasText: "Driver Bindings" })).toContainText("No drivers bound.");
+    // The hidden threshold and decision rules are left as they were.
+    expect(await dv.find("strategy_kpis", ID.kpiCollection)).toMatchObject({ btm_thresholdseverity: 3 });
+    expect((await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === ID.kpiCollection).length).toBeGreaterThan(0);
   });
 
   test("a failed related-record delete is reported", async ({ page, dv }) => {
