@@ -406,7 +406,7 @@ function cmbApplyTyped(sel,input){
   if(winner)cmbChoose(sel,input,winner.i);else cmbSync(sel,input);
 }
 /* Backspace/Delete on the saved value clears the filter now, the same as the × button.
-   A field with no blank option (a Setup screen's required Department or Function) only
+   A field with no blank option only
    clears the text so a new search can be typed; blur puts the required value back. */
 function cmbClearOnErase(sel,input){
   const blank=cmbBlankIndex(sel);
@@ -821,7 +821,11 @@ const NAV=[
 /* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
    queries; required = the page opens on one Department + Function (ensureSetupScope).
    Backspace on Department returns to All departments and stays there.
-   Each page keeps its own values. Choosing or clearing a filter never changes another page. */
+   Each page keeps its own values. Choosing or clearing a filter never changes another page.
+   Every page's values are saved per user (localStorage) and come back after a reload. Saved
+   values are checked against the current reference data whenever a page opens: an id that
+   no longer exists is dropped, a Function outside its Department or a Business Unit outside
+   its Region is dropped, and a child without its parent fills the parent in. */
 const PAGE_SCOPE={
   setupKpis:{orgScope:true,required:true},
   setupBind:{orgScope:false,required:true},
@@ -836,19 +840,61 @@ function scopeBucket(page){
   if(!_pageScopes[page])_pageScopes[page]=blankScope();
   return _pageScopes[page];
 }
+function scopePrefKey(){ return 'btm.scope.'+(APP.userId||'signed-out'); }
+function saveScopes(){
+  try{ localStorage.setItem(scopePrefKey(), JSON.stringify(_pageScopes)); }catch(e){}
+}
+/* Load saved per-page values. Runs once reference data is loaded; validation happens in applyScope. */
+function restoreScopes(){
+  let saved=null;
+  try{ saved=JSON.parse(localStorage.getItem(scopePrefKey())||'null'); }catch(e){ saved=null; }
+  if(!saved||typeof saved!=='object') return;
+  Object.keys(PAGE_SCOPE).forEach(function(page){
+    const v=saved[page]; if(!v||typeof v!=='object') return;
+    const s=blankScope();
+    ['dept','func','region','bu'].forEach(function(k){ if(typeof v[k]==='string') s[k]=v[k]; });
+    s.pinned=v.pinned===true;
+    _pageScopes[page]=s;
+  });
+}
+/* Make one page's values consistent with the current reference data and with each other. */
+function sanitizeScope(page,s){
+  const has=(list,id)=>!!id&&(list||[]).some(x=>recId(x)===id);
+  // Only clean against loaded data; before loadRefs every list is empty and nothing can be checked.
+  if((CACHE.dept||[]).length){
+    if(s.dept&&!has(CACHE.dept,s.dept)) s.dept='';
+    if(s.func&&!has(CACHE.func,s.func)) s.func='';
+    if(s.func){
+      const fd=funcDeptOf(s.func);
+      if(!s.dept&&fd) s.dept=fd;                       // a Function names its Department
+      else if(s.dept&&fd&&fd!==s.dept) s.func='';      // a Function from another Department
+    }
+  }
+  if(!(PAGE_SCOPE[page]||{}).orgScope){ s.region=''; s.bu=''; return s; }
+  if((CACHE.region||[]).length&&s.region&&!has(CACHE.region,s.region)) s.region='';
+  if((CACHE.bu||[]).length&&s.bu){
+    if(!has(CACHE.bu,s.bu)) s.bu='';
+    else if(!s.region){ const r=buRegionOf(s.bu); if(r&&has(CACHE.region,r)) s.region=r; }
+    else if(!buListForRegion(s.region).some(u=>recId(u)===s.bu)) s.bu='';
+  }
+  return s;
+}
 function persistScope(page){
   const s=scopeBucket(page); if(!s)return;
   s.dept=APP.ctx.dept||'';
   s.func=APP.ctx.func||'';
   s.region=APP._suRegion||'';
   s.bu=APP._suBu||'';
+  saveScopes();
 }
 function applyScope(page){
-  const s=scopeBucket(page)||blankScope();
-  APP.ctx.dept=s.dept;
-  APP.ctx.func=s.func;
-  APP._suRegion=s.region;
-  APP._suBu=s.bu;
+  const s=scopeBucket(page);
+  if(s) sanitizeScope(page,s);
+  const v=s||blankScope();
+  APP.ctx.dept=v.dept;
+  APP.ctx.func=v.func;
+  APP._suRegion=v.region;
+  APP._suBu=v.bu;
 }
 function navPrefKey(){ return 'btm.navOpen.'+(APP.userId||'signed-out'); }
 /* On a phone-width screen the menu covers the page, so it starts closed there. */
@@ -876,7 +922,8 @@ function shell(active){
   // Always offer All departments so Backspace (and the × button) can return to the default.
   const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)"><option value="">All departments</option>${refOpts(T.dept,APP.ctx.dept)}</select>`;
   const funcs=(CACHE.func||[]).filter(f=>!APP.ctx.dept||lid(f,F.funcDept)===APP.ctx.dept);
-  const funcBlank=(scope.required&&APP.ctx.dept)?(funcs.length?'':'<option value="">No functions in this department</option>'):'<option value="">All functions</option>';
+  // Always offer a blank Function option so × and Backspace can clear it, the same as every other filter.
+  const funcBlank=(APP.ctx.dept&&!funcs.length)?'<option value="">No functions in this department</option>':'<option value="">All functions</option>';
   const funcSel=`<select id="ctxFunc" onchange="setCtx('func',this.value)">${funcBlank}${funcs.map(f=>{const id=recId(f);return `<option value="${id}" ${APP.ctx.func===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('')}</select>`;
   const chip=(cls,label,icon,select)=>`<div class="ctx-chip ${cls||''}"><div class="ctx-label">${icon}<span>${esc(label)}</span></div>${select}</div>`;
   const orgChips=scope.orgScope?chip('', 'Region', UIICON.region, regionSel)+chip('', 'Business Unit', UIICON.bu, buSel):'';
@@ -894,7 +941,11 @@ function shell(active){
 }
 function setCtx(k,v){
   APP.ctx[k]=v;
-  if(k==='dept')APP.ctx.func='';
+  if(k==='dept'){
+    APP.ctx.func='';
+    // A Setup screen still opens a newly picked Department on its first Function; × on Function then clears it.
+    if(v&&(PAGE_SCOPE[_activeNav]||{}).required){const f=(CACHE.func||[]).find(x=>lid(x,F.funcDept)===v);if(f)APP.ctx.func=recId(f);}
+  }
   // A Function belongs to exactly one Department, so picking it first fills that Department in.
   if(k==='func'&&v&&!APP.ctx.dept){const f=(CACHE.func||[]).find(x=>recId(x)===v);if(f&&lid(f,F.funcDept))APP.ctx.dept=lid(f,F.funcDept);}
   persistScope(_activeNav);
@@ -1348,38 +1399,37 @@ function kpiTreeCmp(a,b){
   return nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b),undefined,{sensitivity:'base'});
 }
 /* Parent/Child tree — source of truth is btm_kpidriverbinding: the KPI column (btm_kpi) is the Parent, the Driver KPI column (btm_driverkpi) is the Child. Same cycle-safe traversal pattern as Process.html's KPI Hierarchy tab. A KPI can have more than one driver, so it may legitimately appear under more than one parent branch. */
-function kpiTreeHtml(list,q){
-  if(!list.length)return `<div class="empty">▦<strong>${q?'No match':'No KPIs found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a KPI.'}</span></div>`;
+/* Depth-first rows of the Parent → Child tree, shared by KPI Setup and the KPI Catalogue.
+   Returns [{k,depth,childCount,collapsed}] in display order; collapsed branches are skipped. */
+function kpiForest(list,drv,collapsed){
   const idToItem=new Map(list.map(k=>[recId(k),k]));
-  const bindings=(_kpiCache.drv||[]).filter(b=>{const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);return idToItem.has(pid)&&idToItem.has(cid);});
-  const childrenByParent=new Map();const targeted=new Set(); // targeted = KPIs that are the child (Driver KPI) of at least one in-scope binding (i.e. have a parent)
-  bindings.forEach(b=>{
+  const childrenByParent=new Map();const targeted=new Set();
+  (drv||[]).forEach(b=>{
     const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);
+    if(!idToItem.has(pid)||!idToItem.has(cid))return;
     if(!childrenByParent.has(pid))childrenByParent.set(pid,[]);
     childrenByParent.get(pid).push(idToItem.get(cid));
     targeted.add(cid);
   });
-  const collapsed=APP._kCollapsed||(APP._kCollapsed=new Set());
-  const stack=new Set();let guard=0;
-  const renderNode=(k,depth)=>{
-    const id=recId(k);
-    if(++guard>4000)return ''; // safety cap against pathological/dense binding graphs
-    const inCycle=stack.has(id);
-    const kids=inCycle?[]:(childrenByParent.get(id)||[]).filter(Boolean).sort(kpiTreeCmp);
-    const cc=kids.length;
-    const isCollapsed=cc>0&&collapsed.has(id);
-    let html=kpiTreeNodeHtml(k,depth,cc,isCollapsed);
-    if(!inCycle&&!isCollapsed){
-      stack.add(id);
-      kids.forEach(c=>{html+=renderNode(c,depth+1);});
-      stack.delete(id);
-    }
-    return html;
+  const out=[];const stack=new Set();
+  const walk=(k,depth)=>{
+    if(out.length>4000)return; // safety cap against pathological/dense binding graphs
+    const id=recId(k),inCycle=stack.has(id);
+    const kids=inCycle?[]:(childrenByParent.get(id)||[]).slice().sort(kpiTreeCmp);
+    const isCollapsed=kids.length>0&&collapsed.has(id);
+    out.push({k,depth,childCount:kids.length,collapsed:isCollapsed});
+    if(inCycle||isCollapsed)return;
+    stack.add(id);kids.forEach(c=>walk(c,depth+1));stack.delete(id);
   };
   let roots=list.filter(k=>!targeted.has(recId(k))).sort(kpiTreeCmp);
-  if(!roots.length)roots=list.slice().sort(kpiTreeCmp); // no bindings in scope → show flat, still sorted
-  let treeHtml='';roots.forEach(r=>{treeHtml+=renderNode(r,0);});
-  return `<div class="kpitree">${treeHtml}</div>`;
+  if(!roots.length)roots=list.slice().sort(kpiTreeCmp); // every KPI is someone's child (a cycle) → show flat
+  roots.forEach(r=>walk(r,0));
+  return out;
+}
+function kpiTreeHtml(list,q){
+  if(!list.length)return `<div class="empty">▦<strong>${q?'No match':'No KPIs found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a KPI.'}</span></div>`;
+  const collapsed=APP._kCollapsed||(APP._kCollapsed=new Set());
+  return `<div class="kpitree">${kpiForest(list,_kpiCache.drv,collapsed).map(n=>kpiTreeNodeHtml(n.k,n.depth,n.childCount,n.collapsed)).join('')}</div>`;
 }
 function kpiTreeNodeHtml(k,depth,childCount,collapsed){
   const id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]),label=CH.kpiType[k[F.kpi.ktype]]||'Unspecified';
@@ -1442,6 +1492,12 @@ function biMarkModal(total){
   o.innerHTML=`<div class="modal" style="max-width:480px"><div class="modal-head"><h3>Marking KPIs as Pending BI Review</h3></div><div class="modal-body"><div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div><div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} KPI(s)…</div><div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="imp-errors"></div></div><div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="cancelImport(this)">Cancel</button></div></div>`;
   document.body.appendChild(o);
 }
+/* KPI Hierarchy — an org-chart style tree, top → bottom. Layer N = depth in the Parent → Child tree
+   (btm_kpidriverbinding: btm_kpi is the Parent, btm_driverkpi the Child). Boxes can be dragged:
+   drop ON a box → becomes its child; drop on a box's TOP edge → takes its place and the box becomes
+   its child; drop on the top strip → becomes a top-level KPI. A KPI always moves with its children.
+   Drags only change a draft; Save writes the binding changes, Discard throws them away. */
+let _hier=null;
 async function viewKpiHierarchy(){
   loading();
   _hierFocusId=null;_hierEdgesData=[];
@@ -1452,7 +1508,7 @@ async function viewKpiHierarchy(){
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     // Same inclusive Region rule as the catalogue list: a KPI with no Region belongs to every Region.
     if(cat&&APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value`;
+    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
     const [all,drv]=await Promise.all([
       L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
@@ -1464,75 +1520,186 @@ async function viewKpiHierarchy(){
       return;
     }
     const ids=new Set(all.map(recId));
-    // btm_kpidriverbinding is the single source of truth for the hierarchy: driver KPI → target KPI, direction + investigation order carried straight from the binding record
-    const edges=drv.map(d=>({target:lid(d,F.drv.kpi),driver:lid(d,F.drv.driver),dir:d[F.drv.dir],order:d[F.drv.order]}))
-                   .filter(e=>ids.has(e.target)&&ids.has(e.driver));
-    _hierEdgesData=edges;
-    // vertical layout, top → bottom: Process line (Sub Process + Process + Input) → Output line (Sub Output + Output) → Outcome line (Sub Outcome + Outcome)
-    const nodeW=178,nodeH=78,colGap=18,rowLabelH=26,rowGap=88,topPad=4,padX=6;
-    const KTYPE_ROWS=[[620930004,620930005,620930006],[620930001,620930003],[620930000,620930002],[null]];
-    const KTYPE_LAY=['t-process','t-output','t-outcome','t-unspecified'];
-    const KTYPE_ROW_LABEL=[['Process','Sub Process → Process → Input'],['Output','Sub Output → Output'],['Outcome','Sub Outcome → Outcome'],['Unspecified','KPI Type not set']];
-    const NR=KTYPE_ROWS.length;
-    const colOf=k=>{const t=k[F.kpi.ktype];for(let r=0;r<NR;r++){if(KTYPE_ROWS[r].includes(t))return r;}return NR-1;}; // unset/other KPI Type → Unspecified (last row)
-    const byId={};all.forEach(k=>byId[recId(k)]=k);
-    const rowOfId=id=>colOf(byId[id]);
-    const rowCount=new Array(NR).fill(0);all.forEach(k=>rowCount[colOf(k)]++);
-    // collapse an empty band to just its label, so it doesn't leave a tall void
-    const rowTops=[];let _acc=topPad;for(let r=0;r<NR;r++){rowTops[r]=_acc;_acc+=rowLabelH+(rowCount[r]?nodeH:0)+(r<NR-1?(rowCount[r]?rowGap:22):0);}
-    const rowTop=r=>rowTops[r];const graphH=_acc+12;
-    // Cluster: KPIs that drive each other share a horizontal band, so arrows stay short and don't overlap.
-    const adj={};const link=(a,b)=>{(adj[a]=adj[a]||new Set()).add(b);};
-    edges.forEach(e=>{if(byId[e.driver]&&byId[e.target]){link(e.driver,e.target);link(e.target,e.driver);}});
-    const connected=new Set(Object.keys(adj));
-    const seen=new Set(),comps=[];
-    Object.keys(adj).forEach(start=>{if(seen.has(start))return;const q=[start],ids=[];seen.add(start);while(q.length){const n=q.shift();ids.push(n);(adj[n]||new Set()).forEach(m=>{if(!seen.has(m)){seen.add(m);q.push(m);}});}comps.push(ids);});
-    comps.sort((a,b)=>b.length-a.length);
-    const nm=id=>nameOf(T.kpi,byId[id]);
-    const colpos={};let cursor=0;
-    comps.forEach(ids=>{const rws=Array.from({length:NR},()=>[]);ids.forEach(id=>rws[rowOfId(id)].push(id)); // BFS order keeps each driver next to the KPI it influences
-      const band=Math.max(1,...rws.map(r=>r.length));
-      rws.forEach((r,ri)=>{const off=(band-r.length)/2;r.forEach((id,i)=>{colpos[id]={r:ri,c:cursor+off+i};});});
-      cursor+=band;});  // no empty spacer column between clusters
-    const isoC=new Array(NR).fill(cursor),isoByRow=Array.from({length:NR},()=>[]);
-    all.forEach(k=>{const id=recId(k);if(!connected.has(id))isoByRow[colOf(k)].push(k);});
-    isoByRow.forEach((list,r)=>{list.sort((a,b)=>nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b)));list.forEach(k=>{colpos[recId(k)]={r:r,c:isoC[r]++};});});
-    const totalCols=Math.max(cursor,...isoC);
-    const colX=c=>padX+c*(nodeW+colGap);
-    const pos={};all.forEach(k=>{const id=recId(k),cp=colpos[id];if(cp)pos[id]={x:colX(cp.c),y:rowTop(cp.r)+rowLabelH};});
-    const W=Math.max(560,padX*2+Math.max(1,totalCols)*nodeW+Math.max(0,totalCols-1)*colGap);
-    const H=graphH;
-    const labels=KTYPE_ROW_LABEL;
-    const lcls=KTYPE_LAY;
-    const rowLabelHtml=labels.map((l,r)=>`<div class="hier-row-label ${lcls[r]}" style="top:${rowTop(r)}px"><strong>${l[0]}</strong><span>${l[1]}</span><em>${rowCount[r]}</em></div>`).join('');
-    const nodeHtml=all.map(k=>{const id=recId(k),p=pos[id];if(!p)return '';const t=k[F.kpi.ktype],tcls=kpiTreeTypeClass(t),tlabel=CH.kpiType[t]||'Unspecified';const tip=esc(nameOf(T.kpi,k)+(k[F.kpi.code]?'  ·  '+k[F.kpi.code]:'')+(lnm(k,F.kpi.func)?'  ·  '+lnm(k,F.kpi.func):''));return `<button class="hier-node lay${colOf(k)}" data-kpi-id="${id}" title="${tip}" style="left:${p.x}px;top:${p.y}px;width:${nodeW}px;height:${nodeH}px" onclick="hierNodeClick(event,'${id}')" ondblclick="hierNodeDblClick(event,'${id}')"><div class="hn-top"><span class="kpitree-badge ${tcls}" style="min-width:0;padding:1px 6px">${esc(tlabel)}</span>${statusBadge(fv(k,F.kpi.status))}</div><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||lnm(k,F.kpi.func)||'')}</small></button>`;}).join('');
-    const edgeSvg=edges.map(e=>{const s=pos[e.driver],t=pos[e.target];if(!s||!t)return '';
-      const sx=s.x+nodeW/2,tx=t.x+nodeW/2;
-      const pos_=e.dir===1, cls=pos_?'edge-pos':'edge-neg', mk=pos_?'url(#ah-pos)':'url(#ah-neg)', col=pos_?'#10b981':'#ef4444';
-      const tip=(pos_?'Positive':'Negative')+' driver · investigation order '+(e.order||'—');
-      let d,bx,by;
-      if(s.y===t.y){ // same band → short arc dipping just below the row, so adjacent links don't overlap the cards
-        const Y=s.y+nodeH, arch=Math.min(80,26+Math.abs(tx-sx)*0.12);
-        d=`M ${sx} ${Y} C ${sx} ${Y+arch} ${tx} ${Y+arch} ${tx} ${Y}`; bx=(sx+tx)/2; by=Y+arch*0.78;
-      } else { // cross-band → vertical flow into the target's top
-        const sy=s.y+nodeH, ty=t.y, dy=Math.max(28,Math.abs(ty-sy)/2);
-        d=`M ${sx} ${sy} C ${sx} ${sy+dy} ${tx} ${ty-dy} ${tx} ${ty}`; bx=(sx+tx)/2; by=(sy+ty)/2;
-      }
-      return `<g class="hier-edge-group" data-driver="${e.driver}" data-target="${e.target}"><path class="${cls}" marker-end="${mk}" stroke-width="2" d="${d}"><title>${esc(tip)}</title></path>`+
-        `<circle cx="${bx}" cy="${by}" r="8.5" fill="${col}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${bx}" y="${by+3}" text-anchor="middle">${e.order||''}</text></g>`;}).join('');
-    const svg=`<svg class="hier-edges" width="${W}" height="${H}"><defs>
-      <marker id="ah-pos" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#10b981"/></marker>
-      <marker id="ah-neg" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ef4444"/></marker>
-      </defs>${edgeSvg}</svg>`;
-    const note=!edges.length?`<div class="inline-note">No driver connections yet. Open a KPI → <b>Drivers</b> tab and bind a Driver KPI; the arrow (with its order and ± impact) appears here.</div>`:'';
-    const panBar=`<div class="hier-toolbar"><button onclick="hierPan(-260,0)" title="Scroll left">◀</button><button onclick="hierPan(0,-160)" title="Scroll up">▲</button><button onclick="hierPan(0,160)" title="Scroll down">▼</button><button onclick="hierPan(260,0)" title="Scroll right">▶</button><button onclick="hierPanReset()" title="Back to top-left">⤒</button></div>`;
-    head(note+panBar+`<div class="hier-wrap" id="hierWrap" onmousedown="hierDragStart(event)" onclick="clearHierFocusIfBackground(event)">
-      <div class="hier-graph" style="width:${W}px;height:${H}px">${svg}${rowLabelHtml}${nodeHtml}</div></div>
-      <div class="hier-legend"><span><i style="background:#10b981"></i>Positive driver</span><span><i style="background:#ef4444"></i>Negative driver</span><span>Arrow points from a driver to the KPI it influences · number = investigation order</span><span>Click a KPI to focus its related chain · double-click to open it</span></div>`);
+    // Only bindings between two in-scope KPIs are drawn or changed; links to KPIs outside the scope stay as they are.
+    const orig=drv.map(d=>({key:recId(d),id:recId(d),parent:lid(d,F.drv.kpi),child:lid(d,F.drv.driver),dir:d[F.drv.dir],order:d[F.drv.order]}))
+                  .filter(e=>ids.has(e.parent)&&ids.has(e.child)&&e.parent!==e.child);
+    _hier={head,all,byId:new Map(all.map(k=>[recId(k),k])),orig,edges:orig.map(e=>Object.assign({},e)),history:[],newSeq:0,saving:false};
+    hierRender();
   }catch(e){
     console.error('hierarchy',e);
     head(`<div class="empty">⚠<strong>Could not render the hierarchy</strong><span>${esc((e&&e.message)||'Unexpected error')}. Try the List view.</span></div>`);
   }
+}
+/* Changes in the draft compared with what is saved. */
+function hierChanges(){
+  if(!_hier)return {upd:[],add:[],del:[]};
+  const now=new Map(_hier.edges.filter(e=>e.id).map(e=>[e.id,e]));
+  const upd=[],del=[];
+  _hier.orig.forEach(o=>{const n=now.get(o.id);if(!n)del.push(o);else if(n.parent!==o.parent||n.child!==o.child)upd.push(n);});
+  return {upd,add:_hier.edges.filter(e=>!e.id),del};
+}
+function hierChangeCount(){const c=hierChanges();return c.upd.length+c.add.length+c.del.length;}
+function hierRender(){
+  if(!_hier)return;
+  const {all,byId,edges}=_hier;
+  const wrapEl=document.getElementById('hierWrap');
+  const keepScroll=wrapEl?{l:wrapEl.scrollLeft,t:wrapEl.scrollTop}:null;
+  const nodeW=196,nodeH=80,hGap=22,vGap=56,pad=14;
+  // Children of each KPI, ordered like the List view.
+  const kids=new Map();const hasParent=new Set();
+  edges.forEach(e=>{if(!kids.has(e.parent))kids.set(e.parent,[]);kids.get(e.parent).push(e);hasParent.add(e.child);});
+  kids.forEach(list=>list.sort((a,b)=>kpiTreeCmp(byId.get(a.child),byId.get(b.child))));
+  const linked=new Set();edges.forEach(e=>{linked.add(e.parent);linked.add(e.child);});
+  let roots=all.filter(k=>linked.has(recId(k))&&!hasParent.has(recId(k))).sort(kpiTreeCmp);
+  if(!roots.length&&linked.size)roots=all.filter(k=>linked.has(recId(k))).sort(kpiTreeCmp).slice(0,1); // everything sits in a loop → start somewhere
+  // Build box instances. A KPI with two parents is shown under each of them.
+  let count=0;
+  const build=(id,edgeKey,depth,stack)=>{
+    const inst={id,edgeKey,depth,kids:[]};
+    if(++count>1500||stack.has(id))return inst;
+    stack.add(id);
+    (kids.get(id)||[]).forEach(e=>inst.kids.push(build(e.child,e.key,depth+1,stack)));
+    stack.delete(id);
+    return inst;
+  };
+  const trees=roots.map(r=>build(recId(r),null,0,new Set()));
+  // Tidy layout: a parent sits centred over the total width of its children.
+  const widthOf=n=>n.w!=null?n.w:(n.w=n.kids.length?Math.max(nodeW,n.kids.reduce((s,k)=>s+widthOf(k),0)+hGap*(n.kids.length-1)):nodeW);
+  const boxes=[],lines=[];let maxDepth=0;
+  const place=(n,left)=>{
+    const w=widthOf(n),x=left+(w-nodeW)/2,y=pad+n.depth*(nodeH+vGap);
+    n.x=x;n.y=y;maxDepth=Math.max(maxDepth,n.depth);boxes.push(n);
+    let cx=left+(w-(n.kids.reduce((s,k)=>s+widthOf(k),0)+hGap*Math.max(0,n.kids.length-1)))/2;
+    n.kids.forEach(k=>{place(k,cx);lines.push({p:n,c:k});cx+=widthOf(k)+hGap;});
+  };
+  let left=pad;trees.forEach(t=>{place(t,left);left+=widthOf(t)+hGap*2;});
+  const treeW=Math.max(560,left-hGap*2+pad),treeH=trees.length?pad*2+(maxDepth+1)*nodeH+maxDepth*vGap:0;
+  const edgeByKey=new Map(edges.map(e=>[e.key,e]));
+  const boxHtml=(n,loose)=>{
+    const k=byId.get(n.id),t=k[F.kpi.ktype],tcls=kpiTreeTypeClass(t);
+    const proc=lnm(k,F.kpi.process)||refName(T.process,lid(k,F.kpi.process));
+    const tip=esc(nameOf(T.kpi,k)+(k[F.kpi.code]?'  ·  '+k[F.kpi.code]:'')+(proc?'  ·  '+proc:''));
+    const style=loose?'':`left:${n.x}px;top:${n.y}px;`;
+    return `<div class="hier-node ${tcls}${loose?' is-loose':''}" role="button" tabindex="0" draggable="${_hier.saving?'false':'true'}" data-kpi-id="${n.id}" data-edge="${n.edgeKey||''}" title="${tip}" style="${style}width:${nodeW}px;height:${nodeH}px" onclick="hierNodeClick(event,'${n.id}')" ondblclick="hierNodeDblClick(event,'${n.id}')" ondragstart="hierDnDStart(event)" ondragend="hierDnDEnd(event)" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)">
+      <div class="hn-top"><span class="hn-layer">${loose?'Not linked':'Layer '+(n.depth+1)}</span><span class="kpitree-badge ${tcls}">${esc(CH.kpiType[t]||'Unspecified')}</span></div>
+      <strong>${esc(nameOf(T.kpi,k))}</strong>
+      <small>${esc(k[F.kpi.code]||'—')}${proc?' · '+esc(proc):''}</small>
+    </div>`;
+  };
+  const lineSvg=lines.map(({p,c})=>{
+    const e=edgeByKey.get(c.edgeKey)||{};
+    const neg=e.dir!=null&&e.dir!==1;
+    const sx=p.x+nodeW/2,sy=p.y+nodeH,tx=c.x+nodeW/2,ty=c.y,my=sy+vGap/2;
+    const tip=(neg?'Negative':'Positive')+' driver · investigation order '+(e.order||'—');
+    return `<g class="hier-edge-group" data-driver="${c.id}" data-target="${p.id}"><path class="${neg?'edge-neg':'edge-pos'}" d="M ${sx} ${sy} V ${my} H ${tx} V ${ty}" fill="none" stroke-width="1.6"><title>${esc(tip)}</title></path>${e.order?`<circle cx="${tx}" cy="${ty-9}" r="7.5" fill="${neg?'#ef4444':'#10b981'}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${tx}" y="${ty-6}" text-anchor="middle">${e.order}</text>`:''}</g>`;
+  }).join('');
+  const loose=all.filter(k=>!linked.has(recId(k))).sort(kpiTreeCmp);
+  _hierEdgesData=edges.map(e=>({driver:e.child,target:e.parent}));
+  const n=hierChangeCount();
+  const draftBar=n?`<div class="hier-draft"><div><strong>Hierarchy draft — not saved</strong><span>${n} change${n===1?'':'s'} · drag boxes to rearrange, then Save</span></div><div class="hier-draft-actions"><button class="btn sm" onclick="hierUndo()" ${_hier.history.length?'':'disabled'}>↶ Undo</button><button class="btn sm danger" onclick="hierDiscard()">Discard</button><button class="btn sm primary" onclick="once(this,hierSave)">Save changes</button></div></div>`:'';
+  const rootZone=`<div class="hier-root-zone" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)">Drop here to make a KPI top level (Layer 1)</div>`;
+  const tree=trees.length?`<div class="hier-graph" style="width:${treeW}px;height:${treeH}px"><svg class="hier-edges" width="${treeW}" height="${treeH}">${lineSvg}</svg>${boxes.map(b=>boxHtml(b,false)).join('')}</div>`
+    :`<div class="inline-note">No parent → child links yet. Drag one KPI onto another below to link them, or bind a Driver KPI from a KPI's <b>Drivers</b> tab.</div>`;
+  const looseHtml=loose.length?`<div class="hier-loose"><div class="hier-loose-head">Not linked yet <em>${loose.length}</em><span>drag one onto a box above to make it that KPI's child</span></div><div class="hier-loose-grid">${loose.map(k=>boxHtml({id:recId(k),edgeKey:null,depth:0},true)).join('')}</div></div>`:'';
+  _hier.head(draftBar+`<div class="hier-wrap" id="hierWrap" onmousedown="hierDragStart(event)" onclick="clearHierFocusIfBackground(event)">${rootZone}${tree}${looseHtml}</div>
+    <div class="hier-legend"><span><i style="background:#10b981"></i>Positive driver</span><span><i style="background:#ef4444"></i>Negative driver</span><span>Layer = level in the Parent → Child tree · number = investigation order</span><span>Drag a box onto another to make it a child, or onto its top edge to put it above · a KPI moves with its children</span><span>Click to focus its chain · double-click to open</span></div>`);
+  const w2=document.getElementById('hierWrap');
+  if(w2&&keepScroll){w2.style.scrollBehavior='auto';w2.scrollLeft=keepScroll.l;w2.scrollTop=keepScroll.t;w2.style.scrollBehavior='';}
+}
+/* ---- drag & drop ---- */
+let _hierDnD=null;
+function hierDnDStart(e){
+  const el=e.currentTarget;if(!_hier||_hier.saving){e.preventDefault();return;}
+  _hierDnD={id:el.dataset.kpiId,edgeKey:el.dataset.edge||null};
+  try{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',_hierDnD.id);}catch(x){}
+  el.classList.add('is-dragging');
+}
+function hierDnDEnd(e){
+  e.currentTarget.classList.remove('is-dragging');
+  document.querySelectorAll('.drop-above,.drop-child,.drop-root').forEach(x=>x.classList.remove('drop-above','drop-child','drop-root'));
+  _hierDnD=null;
+}
+function hierDropMode(e,el){
+  if(el.classList.contains('hier-root-zone'))return 'root';
+  if(el.classList.contains('is-loose'))return null; // an unlinked box is not a target
+  const r=el.getBoundingClientRect();
+  return (e.clientY-r.top)<r.height*0.35?'above':'child';
+}
+function hierDnDOver(e){
+  if(!_hierDnD)return;
+  const el=e.currentTarget,mode=hierDropMode(e,el);
+  if(!mode||el.dataset.kpiId===_hierDnD.id)return;
+  e.preventDefault();
+  try{e.dataTransfer.dropEffect='move';}catch(x){}
+  el.classList.toggle('drop-above',mode==='above');el.classList.toggle('drop-child',mode==='child');el.classList.toggle('drop-root',mode==='root');
+}
+function hierDnDLeave(e){e.currentTarget.classList.remove('drop-above','drop-child','drop-root');}
+function hierDnDDrop(e){
+  e.preventDefault();e.stopPropagation();
+  const el=e.currentTarget,mode=hierDropMode(e,el),src=_hierDnD;
+  el.classList.remove('drop-above','drop-child','drop-root');
+  _hierDnD=null;
+  if(!src||!mode)return;
+  hierMove(src.id,src.edgeKey,mode,el.dataset.kpiId||null,el.dataset.edge||null);
+}
+/* Every KPI below id in the draft. */
+function hierDescendants(id){
+  const out=new Set(),q=[id];
+  while(q.length){const n=q.shift();_hier.edges.forEach(e=>{if(e.parent===n&&!out.has(e.child)){out.add(e.child);q.push(e.child);}});}
+  return out;
+}
+function hierHasCycle(){
+  const kids=new Map();_hier.edges.forEach(e=>{(kids.get(e.parent)||kids.set(e.parent,[]).get(e.parent)).push(e.child);});
+  const state=new Map();
+  const visit=n=>{state.set(n,1);for(const c of kids.get(n)||[]){const s=state.get(c);if(s===1)return true;if(!s&&visit(c))return true;}state.set(n,2);return false;};
+  for(const n of kids.keys())if(!state.get(n)&&visit(n))return true;
+  return false;
+}
+/* Move KPI x (shown through its parent link xKey) — mode: child | above | root — relative to KPI y (shown through yKey). */
+function hierMove(x,xKey,mode,y,yKey){
+  if(!_hier||(mode!=='root'&&(!y||y===x)))return;
+  const name=id=>nameOf(T.kpi,_hier.byId.get(id));
+  if(mode!=='root'&&hierDescendants(x).has(y)){toast('Not moved',`${name(y)} is already under ${name(x)} — a KPI cannot sit below its own child`,true);return;}
+  const before=JSON.stringify(_hier.edges);
+  const edges=_hier.edges,find=k=>k?edges.find(e=>e.key===k):null;
+  const ex=find(xKey);
+  const drop=e=>{const i=edges.indexOf(e);if(i>=0)edges.splice(i,1);};
+  const link=(parent,child,reuse)=>{
+    const dup=edges.find(e=>e!==reuse&&e.parent===parent&&e.child===child);
+    if(dup){if(reuse)drop(reuse);return;}
+    if(reuse){reuse.parent=parent;reuse.child=child;}
+    else edges.push({key:'new'+(++_hier.newSeq),id:null,parent,child,dir:1,order:null});
+  };
+  if(mode==='root'){ if(ex)drop(ex); else return; }
+  else if(mode==='child'){ link(y,x,ex); }
+  else { // above: x takes y's place, y becomes x's child
+    const ey=find(yKey);
+    if(ey&&ey.parent===x)return; // already directly above
+    if(ey)link(ey.parent,x,ey);
+    link(x,y,ex&&edges.includes(ex)?ex:null);
+  }
+  if(hierHasCycle()){_hier.edges=JSON.parse(before);toast('Not moved','That move would make a loop in the hierarchy',true);return;}
+  if(JSON.stringify(_hier.edges)===before)return;
+  _hier.history.push(before);
+  hierRender();
+}
+function hierUndo(){if(!_hier||!_hier.history.length)return;_hier.edges=JSON.parse(_hier.history.pop());hierRender();}
+function hierDiscard(){if(!_hier)return;_hier.edges=_hier.orig.map(e=>Object.assign({},e));_hier.history=[];hierRender();}
+async function hierSave(){
+  if(!_hier||_hier.saving)return;
+  const {upd,add,del}=hierChanges();
+  if(!upd.length&&!add.length&&!del.length)return;
+  _hier.saving=true;
+  let failed=0,firstErr='';
+  const run=async fn=>{try{await fn();}catch(e){failed++;if(!firstErr)firstErr=(e&&e.message)||'';}};
+  for(const e of upd) await run(()=>U(T.driver,e.id,Object.assign(B(T.driver,F.drv.kpi,T.kpi,e.parent),B(T.driver,F.drv.driver,T.kpi,e.child))));
+  for(const e of add) await run(()=>{const p={[F.drv.dir]:e.dir||1};Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,e.parent),B(T.driver,F.drv.driver,T.kpi,e.child));return C(T.driver,p);});
+  for(const e of del) await run(()=>D(T.driver,e.id));
+  memoForget(_kpiCache);memoForget(_kcatCache);memoForget(_bindCache);
+  if(failed)toast('Some changes failed',`${failed} change(s) were not saved${firstErr?' — '+firstErr:''}. The saved hierarchy is shown again.`,true);
+  else toast('Saved','Hierarchy updated');
+  _hier=null;
+  await viewKpiHierarchy();
 }
 /* Single click = focus/fade the selected KPI's related chain; double click = open it (existing behavior) */
 let _hierClickTimer=null,_hierFocusId=null,_hierEdgesData=[];
@@ -1582,9 +1749,7 @@ function applyHierFocusStyles(){
     else g.classList.add('hier-faded');
   });
 }
-/* Pan controls for the hierarchy graph — buttons + click-drag, so wide/tall graphs don't need the whole page scrolled first */
-function hierPan(dx,dy){const el=document.getElementById('hierWrap');if(el)el.scrollBy({left:dx,top:dy,behavior:'smooth'});}
-function hierPanReset(){const el=document.getElementById('hierWrap');if(el)el.scrollTo({left:0,top:0,behavior:'smooth'});}
+/* Pan the hierarchy graph by click-dragging the background (scrollbars cover the rest) */
 let _hierDrag=null,_hierWasDragging=false;
 function hierDragStart(e){
   if(e.target.closest('.hier-node')||e.target.closest('button'))return; // let clicks on nodes/buttons through
@@ -1899,7 +2064,11 @@ function ensureSetupScope(){
   }
   if(APP.ctx.dept){
     const funcs=(CACHE.func||[]).filter(f=>lid(f,F.funcDept)===APP.ctx.dept);
-    if(!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+    // The first Function is only filled in on the first visit; after that an empty Function means
+    // the user chose All functions. A Function from another Department is always replaced.
+    const firstVisit=!(bucket&&bucket.pinned);
+    const invalid=APP.ctx.func&&!funcs.some(f=>recId(f)===APP.ctx.func);
+    if(invalid||(firstVisit&&!APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
   }
   if(bucket) bucket.pinned=true;
   persistScope(_activeNav);
@@ -1993,10 +2162,13 @@ async function viewSetupKpis(){
     const filterStr=c.join(' and ');
     // rawList (not L()) so a rejected filter surfaces its real Dataverse message here instead of
     // being swallowed into a generic toast — same technique that already paid off on Org Linkage.
+    // Driver bindings give the Parent → Child tree; a failed binding load still shows the KPIs, flat.
+    const drvTask=L(T.driver,{select:`_${F.drv.kpi}_value,_${F.drv.driver}_value`}).catch(()=>[]);
     try{
       _kcatCache.rows=await rawList(T.kpi,'$select='+selStr+(filterStr?'&$filter='+filterStr:'')+'&$orderby='+PRIMARY[T.kpi]);
       _kcatCache.error=null;
     }catch(e){ _kcatCache.rows=[]; _kcatCache.error=(e&&e.message)||String(e); }
+    _kcatCache.drv=await drvTask;
     if(_kcatCache.gen!==gen)return;
     memoRemember(_kcatCache,key);
   }
@@ -2063,8 +2235,16 @@ async function orgKpiCreate(){
 function setupKpiTableHtml(){
   const rows=setupKpiRows();
   if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
-  const trs=rows.map(k=>{
-    const id=recId(k),kDept=lid(k,F.kpi.dept);
+  const collapsed=APP._kcCollapsed||(APP._kcCollapsed=new Set());
+  // Parent → Child tree from the driver bindings, the same order and nesting as KPI Setup's list.
+  const kpiCell=n=>{
+    const k=n.k,id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]);
+    const expander=n.childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();setupKcToggle('${id}')" aria-label="${n.collapsed?'Expand':'Collapse'}">${n.collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
+    return `<td class="kc-tree-cell"><div class="kc-tree ${tcls}" style="--kpi-depth:${n.depth*28}px">${expander}${n.childCount?`<span class="kpitree-child-count" title="Child KPIs">${n.childCount}</span>`:''}<span class="kpitree-badge ${tcls}">${esc(CH.kpiType[k[F.kpi.ktype]]||'Unspecified')}</span><div class="kpitree-info"><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</div></div></td>`;
+  };
+  const trs=kpiForest(rows,_kcatCache.drv,collapsed).map(n=>{
+    const k=n.k,id=recId(k),kDept=lid(k,F.kpi.dept);
+    const lvl=n.depth?` kc-child`:' kc-root';
     // An unset value gets a "— not set —" option; without it the browser shows the first choice as if it were saved.
     const unset=v=>(v==null||v==='')?'<option value="" selected>— not set —</option>':'';
     const choiceOpts=(map,v)=>unset(v)+optList(map).map(o=>`<option value="${o.v}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
@@ -2080,8 +2260,8 @@ function setupKpiTableHtml(){
     if(APP._kcEdit!==id){
       const txt=v=>v?esc(v):'<span class="kc-unset">— not set —</span>';
       const proc=lid(k,F.kpi.process);const procRec=proc&&(CACHE.process||[]).find(p=>recId(p)===proc);
-      return `<tr class="kc-locked">
-      <td><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</td>
+      return `<tr class="kc-locked${lvl}">
+      ${kpiCell(n)}
       <td>${txt(CH.kpiType[k[F.kpi.ktype]])}</td>
       <td>${txt(CH.aggRule[k[F.kpi.agg]])}</td>
       <td>${txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
@@ -2090,8 +2270,8 @@ function setupKpiTableHtml(){
       <td class="row-actions"><button class="btn sm" onclick="go('#/setup/kpis/${id}')">View</button><button class="btn sm" onclick="setupKcEdit('${id}')">Edit</button></td>
     </tr>`;
     }
-    return `<tr class="kc-editing">
-      <td><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</td>
+    return `<tr class="kc-editing${lvl}">
+      ${kpiCell(n)}
       <td><select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
@@ -2100,7 +2280,21 @@ function setupKpiTableHtml(){
       <td class="row-actions"><button class="btn sm primary" onclick="setupKcEdit('')">Done</button><button class="btn sm" onclick="editKpi('${id}')" title="Open the KPI builder with every field">All fields</button></td>
     </tr>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+  const toolbar=`<div class="kpitree-toolbar"><span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="setupKcExpandAll(true)">Expand all</button><button class="btn sm" onclick="setupKcExpandAll(false)">Collapse all</button></div></div>`;
+  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+}
+function setupKcRerender(){const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();}
+function setupKcToggle(id){
+  const set=APP._kcCollapsed||(APP._kcCollapsed=new Set());
+  if(set.has(id))set.delete(id);else set.add(id);
+  setupKcRerender();
+}
+/* Collapse all = every KPI that has a child in scope; Expand all clears the set. */
+function setupKcExpandAll(expand){
+  const ids=new Set((_kcatCache.rows||[]).map(recId)),parents=new Set();
+  if(!expand)(_kcatCache.drv||[]).forEach(b=>{const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);if(ids.has(pid)&&ids.has(cid))parents.add(pid);});
+  APP._kcCollapsed=parents;
+  setupKcRerender();
 }
 function setupKcEdit(id){
   APP._kcEdit=id||'';
@@ -2150,7 +2344,7 @@ async function viewSetupBindings(){
   }
   if(_bindCache.gen!==gen)return;
   const body=`<div class="inline-note">Bind Cause → Driver → Effect within this function. These bindings power the KPI Hierarchy view and tell downstream models which KPI affects which.</div>
-    <div class="section-toolbar"><h2>Bindings — ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func))}</h2></div>
+    <div class="section-toolbar"><h2>Bindings — ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func)||'All functions')}</h2></div>
     <div id="setup-bind-body">${setupBindingsHtml()}</div>`;
   $('#view').innerHTML=pageHead('1 · Setup','Driver Bindings','Cause → Driver → Effect within a function.',`<button class="btn primary" onclick="setupBindAddModal()">+ Add Binding</button>`)+body;
 }
@@ -2183,7 +2377,7 @@ function setupBindAddModal(){
   const o=document.createElement('div');o.className='overlay modal-overlay';
   o.innerHTML=`<div class="modal">
     <h2>New Driver Binding</h2>
-    <p>Bind a Cause KPI to the Driver KPI it affects, within ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func))}.</p>
+    <p>Bind a Cause KPI to the Driver KPI it affects, within ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func)||'All functions')}.</p>
     <div class="field"><span>KPI <b>*</b></span><select id="sb_kpi"><option value="">Select…</option>${opt}</select></div>
     <div class="field"><span>Drives / Affects <b>*</b></span><select id="sb_driver"><option value="">Select…</option>${opt}</select></div>
     <div class="form-grid">
@@ -2768,7 +2962,7 @@ async function boot(){
     tag.hidden=!!HAS;
     tag.textContent=HAS?'':'Not connected — open in the Power Apps player';
   }
-  if(HAS){ loadUser(); restoreNavOpen(); try{ await metaBootstrap(); }catch(e){ console.error('metaBootstrap',e); toast('Schema lookup failed',(e&&e.message)||'metadata',true); } try{await loadRefs();}catch(e){} }
+  if(HAS){ loadUser(); restoreNavOpen(); try{ await metaBootstrap(); }catch(e){ console.error('metaBootstrap',e); toast('Schema lookup failed',(e&&e.message)||'metadata',true); } try{await loadRefs();}catch(e){} restoreScopes(); }
   if(_disposed)return;
   if(!location.hash)location.hash='#/setup/kpis';
   render();
@@ -2898,6 +3092,14 @@ async function boot(){
     try{bind("kpiTreeHtml", kpiTreeHtml);}catch(e){}
     try{bind("kpiTreeNodeHtml", kpiTreeNodeHtml);}catch(e){}
     try{bind("toggleKpiTreeCollapse", toggleKpiTreeCollapse);}catch(e){}
+    try{bind("hierDnDStart", hierDnDStart);}catch(e){}
+    try{bind("hierDnDEnd", hierDnDEnd);}catch(e){}
+    try{bind("hierDnDOver", hierDnDOver);}catch(e){}
+    try{bind("hierDnDLeave", hierDnDLeave);}catch(e){}
+    try{bind("hierDnDDrop", hierDnDDrop);}catch(e){}
+    try{bind("hierUndo", hierUndo);}catch(e){}
+    try{bind("hierDiscard", hierDiscard);}catch(e){}
+    try{bind("hierSave", hierSave);}catch(e){}
     try{bind("collapseAllKpiTree", collapseAllKpiTree);}catch(e){}
     try{bind("expandAllKpiTree", expandAllKpiTree);}catch(e){}
     try{bind("kpiSearch", kpiSearch);}catch(e){}
@@ -2909,8 +3111,6 @@ async function boot(){
     try{bind("toggleHierFocus", toggleHierFocus);}catch(e){}
     try{bind("clearHierFocusIfBackground", clearHierFocusIfBackground);}catch(e){}
     try{bind("applyHierFocusStyles", applyHierFocusStyles);}catch(e){}
-    try{bind("hierPan", hierPan);}catch(e){}
-    try{bind("hierPanReset", hierPanReset);}catch(e){}
     try{bind("hierDragStart", hierDragStart);}catch(e){}
     try{bind("viewKpi", viewKpi);}catch(e){}
     try{bind("submitKpi", submitKpi);}catch(e){}
@@ -2944,6 +3144,8 @@ async function boot(){
     try{bind("orgKpiCreate", orgKpiCreate);}catch(e){}
     try{bind("setupKpiTableHtml", setupKpiTableHtml);}catch(e){}
     try{bind("setupKcEdit", setupKcEdit);}catch(e){}
+    try{bind("setupKcToggle", setupKcToggle);}catch(e){}
+    try{bind("setupKcExpandAll", setupKcExpandAll);}catch(e){}
     try{bind("setupKcSetChoice", setupKcSetChoice);}catch(e){}
     try{bind("setupKcSetLookup", setupKcSetLookup);}catch(e){}
     try{bind("viewSetupBindings", viewSetupBindings);}catch(e){}

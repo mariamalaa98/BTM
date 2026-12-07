@@ -1,4 +1,4 @@
-import { test, expect, open, goHash } from "./fixtures";
+import { test, expect, open, goHash, setScope, pick, clearPick, waitIdle, ID } from "./fixtures";
 
 test.describe("App shell & navigation", () => {
   test("boots connected and shows the signed-in user", async ({ page }) => {
@@ -59,6 +59,62 @@ test.describe("App shell & navigation", () => {
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await toggle.click();
     await expect(page.locator(".app-shell")).not.toHaveClass(/is-collapsed/);
+  });
+
+  test("each page remembers its own filters after a reload", async ({ page }) => {
+    await open(page, "#/setup/kpis");
+    await setScope(page, undefined, "Revenue Cycle");
+    await pick(page, "#ctxRegion", "KSA");
+    await waitIdle(page);
+    await goHash(page, "#/processes");
+    await setScope(page, "Operations");
+    await page.reload();
+    await expect(page.locator(".app-shell")).toBeVisible();
+    await waitIdle(page);
+    await expect(page.locator("#ctxDept")).toHaveValue(ID.deptOps);
+    await goHash(page, "#/setup/kpis");
+    await expect(page.locator("#ctxFunc")).toHaveValue(ID.funcRevenue);
+    await expect(page.locator("#ctxRegion")).toHaveValue(ID.regionKsa);
+  });
+
+  test("saved filters that no longer fit the data are dropped", async ({ page }) => {
+    await open(page, "#/processes");
+    await page.evaluate((ids) => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith("btm.scope.")) || "btm.scope.x";
+      localStorage.setItem(key, JSON.stringify({
+        processes: { dept: ids.deptOps, func: ids.funcRevenue, region: ids.regionKsa, bu: "", pinned: false },
+        setupLinks: { dept: "", func: "", region: ids.regionEgypt, bu: ids.buKsa, pinned: false },
+        kpis: { dept: "00000000-0000-4000-8000-999999999999", func: "", region: "", bu: "", pinned: false },
+      }));
+    }, ID);
+    await page.reload();
+    await expect(page.locator(".app-shell")).toBeVisible();
+    await waitIdle(page);
+    // Revenue Cycle is a Finance function, so it cannot stay under Operations.
+    await expect(page.locator("#ctxDept")).toHaveValue(ID.deptOps);
+    await expect(page.locator("#ctxFunc")).toHaveValue("");
+    // A KSA Business Unit cannot stay under Egypt.
+    await goHash(page, "#/setup/orglinkage");
+    await expect(page.locator("#ctxRegion")).toHaveValue(ID.regionEgypt);
+    await expect(page.locator("#ctxBu")).toHaveValue("");
+    // A Department that no longer exists falls back to All departments.
+    await goHash(page, "#/kpis");
+    await expect(page.locator("#ctxDept")).toHaveValue("");
+  });
+
+  test("× clears the Function filter on every page, and it stays cleared", async ({ page }) => {
+    for (const hash of ["#/setup/kpis", "#/setup/bindings", "#/setup/orglinkage", "#/processes", "#/kpis"]) {
+      await open(page, hash);
+      await setScope(page, "Finance", "Revenue Cycle");
+      await clearPick(page, "#ctxFunc");
+      await waitIdle(page);
+      await expect(page.locator("#ctxFunc")).toHaveValue("");
+      await expect(page.locator("#ctxDept")).toHaveValue(ID.deptFinance);
+      // Leaving and coming back must not fill the first Function back in.
+      await goHash(page, hash === "#/processes" ? "#/kpis" : "#/processes");
+      await goHash(page, hash);
+      await expect(page.locator("#ctxFunc")).toHaveValue("");
+    }
   });
 
   test("Setup pages open on the first department that has functions, and its first function", async ({ page }) => {

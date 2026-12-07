@@ -20,6 +20,24 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await expect(page.locator("#setup-kpi-body")).toContainText("No KPIs match");
   });
 
+  test("shows each parent KPI with its child KPIs nested under it", async ({ page }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    const body = page.locator("#setup-kpi-body");
+    const parent = body.locator("tr.kc-root", { hasText: "Collection Rate" });
+    await expect(parent.locator(".kpitree-child-count")).toHaveText("1");
+    // The child row comes right after its parent and is indented.
+    const next = parent.locator("xpath=following-sibling::tr[1]");
+    await expect(next).toHaveClass(/kc-child/);
+    await expect(next).toContainText("Claims Submitted");
+    await parent.locator(".kpitree-expander").click();
+    await expect(body.locator("tr", { hasText: "Claims Submitted" })).toHaveCount(0);
+    await expect(body.locator(".table-foot")).toHaveText("4 KPI(s)");
+    await page.getByRole("button", { name: "Expand all" }).click();
+    await expect(body.locator("tr.kc-child", { hasText: "Claims Submitted" })).toHaveCount(1);
+    await page.getByRole("button", { name: "Collapse all" }).click();
+    await expect(body.locator("tbody tr")).toHaveCount(3);
+  });
+
   test("lists the KPIs of the chosen function with their values", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const body = page.locator("#setup-kpi-body");
