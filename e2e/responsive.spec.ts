@@ -20,7 +20,7 @@ test.describe("Responsive layout", () => {
     await open(page, "#/setup/kpis");
     await setScope(page, undefined, "Revenue Cycle");
     await page.locator("#setup-kpi-body tr", { hasText: "Collection Rate" }).getByRole("button", { name: "Edit" }).click();
-    await expect(page.locator("#setup-kpi-body tr.kc-editing td .cmb")).toHaveCount(5);
+    await expect(page.locator("#setup-kpi-body tr.kc-editing td .cmb")).toHaveCount(6);
     const widths = await page.locator("#setup-kpi-body td .cmb").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
     expect(Math.min(...widths)).toBeGreaterThanOrEqual(140);
 
@@ -33,6 +33,20 @@ test.describe("Responsive layout", () => {
     }
     await row.locator(".lnk-del").scrollIntoViewIfNeeded();
     await expect(row.locator(".lnk-del")).toBeInViewport();
+  });
+
+  test("a long KPI Catalogue is never clipped: the page scrolls to the last row", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await open(page, "#/setup/kpis");
+    await setScope(page, undefined, "Revenue Cycle");
+    const table = page.locator("#setup-kpi-body .table-wrap");
+    const [full, shown] = await table.evaluate((e) => [e.scrollHeight, e.clientHeight]);
+    expect(shown).toBe(full);
+    const view = page.locator("#view");
+    const [content, box] = await view.evaluate((e) => [e.scrollHeight, e.clientHeight]);
+    expect(content).toBeGreaterThan(box);
+    await page.locator("#setup-kpi-body .table-foot").scrollIntoViewIfNeeded();
+    await expect(page.locator("#setup-kpi-body .table-foot")).toBeInViewport();
   });
 
   test("on a phone the menu starts closed, opens solid, and closes after picking a page", async ({ page }) => {

@@ -200,6 +200,62 @@ test.describe("Foundation — KPI builder", () => {
     expect((await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === kid)).toHaveLength(0);
   });
 
+  test("Record Type defaults to KPI; a Data record is saved as Data and tagged on its page", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await expect(page.locator("#k_rtype")).toHaveValue("1");
+    await expect(overlay(page)).toContainText("Choose Data if it is not a KPI type");
+    // A KPI shows its KPI-only fields; text typed there is dropped if the record becomes Data.
+    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(1);
+    await page.locator("#k_def").fill("Typed before switching to Data");
+    await pick(page, "#k_rtype", "Data");
+    // Data needs only Name, Business Name, Polarity, Process, Unit, Aggregation (+ scope).
+    // Business Definition, KPI Type, KPI Layer and Formula are hidden.
+    const label = (text: string) => overlay(page).locator(".field span", { hasText: text });
+    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(0);
+    // No Drivers step for Data.
+    await expect(overlay(page).locator(".steps button")).toHaveText([/Identity/, /Scope/, /Process & Paths/, /Formula/, /Cross-Function/]);
+    await expect(label("KPI Business Name").locator("b")).toHaveCount(1);
+    await expect(label("Polarity").locator("b")).toHaveCount(1);
+    const save = overlay(page).getByRole("button", { name: "Save Draft" });
+    await save.click();
+    await expect(errorToast(page, "Missing required field")).toContainText("KPI Name");
+    await page.locator("#k_name").fill("Claims Received");
+    await save.click();
+    await expect(errorToast(page, "Missing required field")).toContainText("KPI Business Name");
+    await page.locator("#k_bname").fill("Claims count");
+    await save.click();
+    await expect(errorToast(page, "Missing required field")).toContainText("Primary Process");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await expect(page.locator("#k_formula")).toHaveCount(0);
+    await expect(label("Unit of Measure").locator("b")).toHaveCount(1);
+    await expect(label("Aggregation Rule").locator("b")).toHaveCount(1);
+    await save.click();
+    await expect(toast(page, "Draft saved")).toBeVisible();
+    const kpi = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "Claims Received");
+    expect(kpi).toMatchObject({ cr18c_recordtype: 2, btm_unitofmeasure: 1, strategy_aggregatetype: 989230000, btm_polarity: 1, _strategy_process_value: ID.procClaims });
+    // KPI-only values (including the defaults and the text typed earlier) are not kept on a Data record.
+    expect(kpi?.strategy_kpitype ?? null).toBeNull();
+    expect(kpi?.btm_kpilayer ?? null).toBeNull();
+    expect(kpi?.btm_businessdefinition ?? null).toBeNull();
+    expect(kpi?.btm_kpiformula ?? null).toBeNull();
+
+    await goHash(page, "#/kpis/" + String(kpi?.strategy_kpisid));
+    await expect(page.locator(".record-head .rec-pill")).toHaveText("Data");
+    await expect(page.locator("dt", { hasText: "Record Type" }).locator("xpath=following-sibling::dd[1]")).toHaveText("Data");
+    for (const t of ["KPI Type", "Layer", "Formula"]) await expect(page.locator("dt", { hasText: new RegExp("^" + t + "$") })).toHaveCount(0);
+    // Editing keeps the saved Record Type.
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page.locator("#k_rtype")).toHaveValue("2");
+    await expect(page.locator("#k_ktype")).toHaveCount(0);
+    // Switching back to KPI brings the KPI fields back.
+    await pick(page, "#k_rtype", "KPI");
+    await expect(overlay(page).locator(".steps button", { hasText: "Drivers" })).toHaveCount(1);
+    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(1);
+  });
+
   test("editing a KPI and removing a driver deletes the binding", async ({ page, dv }) => {
     await open(page, "#/kpis/" + ID.kpiCollection);
     await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
@@ -227,6 +283,24 @@ test.describe("Foundation — KPI builder", () => {
     await overlay(page).getByRole("button", { name: "Save", exact: true }).click();
     await expect(errorToast(page, "Some removals failed")).toContainText("1 related record(s)");
     expect(await dv.find("btm_kpidriverbinding", ID.drvClaimsToCollection)).not.toBeNull();
+  });
+
+  test("an empty Primary Process list explains why and names the functions that have processes", async ({ page }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Accounting");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await step(page, "Process & Paths");
+    expect(await page.locator("#k_proc option").count()).toBe(1); // only "— select —"
+    const note = overlay(page).locator(".inline-note", { hasText: "No processes in" });
+    await expect(note).toContainText("Finance / Accounting");
+    await expect(note).toContainText("Revenue Cycle");
+
+    await page.goto("about:blank");
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await step(page, "Process & Paths");
+    await expect(overlay(page).locator(".inline-note", { hasText: "No processes in" })).toHaveCount(0);
   });
 
   test("Back from a KPI returns to the list", async ({ page }) => {

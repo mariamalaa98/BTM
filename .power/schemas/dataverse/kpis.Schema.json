@@ -761,6 +761,37 @@
           "x-ms-read-only": true,
           "maxLength": 850
         },
+        "cr18c_recordtype": {
+          "type": "string",
+          "title": "Record Type",
+          "x-ms-dataverse-attribute": "cr18c_recordtype",
+          "x-ms-dataverse-type": "PicklistType",
+          "x-ms-schema-name": "cr18c_RecordType",
+          "enum": [
+            "KPI",
+            "Data"
+          ],
+          "x-ms-enum-values": [
+            1,
+            2
+          ],
+          "Color": [
+            null,
+            null
+          ],
+          "x-ms-optionsetmetadataid": "08b28654-fcf2-f111-84eb-00224882d001",
+          "x-ms-isGlobal": true,
+          "x-ms-optionsetdisplayname": "KPI_record",
+          "x-ms-optionSetType": "Picklist"
+        },
+        "cr18c_recordtypename": {
+          "type": "string",
+          "title": "cr18c_recordtypename",
+          "x-ms-dataverse-attribute": "cr18c_recordtypename",
+          "x-ms-dataverse-type": "VirtualType",
+          "x-ms-schema-name": "cr18c_recordtypeName",
+          "x-ms-read-only": true
+        },
         "createdby": {
           "type": "string",
           "title": "Created By",

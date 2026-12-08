@@ -84,8 +84,10 @@ a{color:var(--primary)}
   .profile-chip>div{display:none}
 }
 .page-content{flex:1;min-height:0;overflow:auto;padding:10px 6px 8px;scrollbar-width:thin;scrollbar-color:rgba(18,110,92,.22) transparent;display:flex;flex-direction:column}
-#setup-kpi-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
-.page-content>.table-wrap,.page-content>.section-toolbar,.page-content>.ach-block{flex-shrink:0}
+/* Grows to fill the page (so the empty state can centre) but never shrinks: shrinking squeezed the
+   overflow-hidden table and clipped its rows, leaving the page with nothing to scroll. */
+#setup-kpi-body{flex:1 0 auto;display:flex;flex-direction:column}
+.page-content>.table-wrap,.page-content>.section-toolbar,.page-content>.ach-block,#setup-kpi-body>.table-wrap,#setup-kpi-body>.kpitree-toolbar{flex-shrink:0}
 .page-content>.empty,#setup-kpi-body>.empty{flex:1 1 auto;display:flex;flex-direction:column;align-items:center;justify-content:center}
 
 /* headings */
@@ -223,7 +225,14 @@ a{color:var(--primary)}
 .hier-node.t-outcome::before{background:var(--accent)}
 .hier-node.t-suboutcome::before{background:var(--accent-light)}
 .hier-node.t-unspecified::before{background:var(--text-faint)}
-.hier-node .hn-layer{font:700 9.5px var(--font-mono);color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px}
+/* Layer pill, coloured by level like an org chart (Layer 6 and deeper share the last colour). */
+.hier-node .hn-layer{font:700 10px/1.5 var(--font-sans);color:#fff;padding:1px 8px;border-radius:6px;white-space:nowrap;background:var(--text-faint)}
+.hier-node .hn-layer.hl-1{background:var(--primary-dark)}
+.hier-node .hn-layer.hl-2{background:#9a6b3f}
+.hier-node .hn-layer.hl-3{background:#0f9488}
+.hier-node .hn-layer.hl-4{background:#3a7bc8}
+.hier-node .hn-layer.hl-5{background:#d9822b}
+.hier-node .hn-layer.hl-6{background:#7a7f8a}
 .hier-node .hn-top .kpitree-badge{min-width:0;font-size:9px;padding:1px 6px}
 .hier-node[draggable="true"]{cursor:grab}
 .hier-node.is-dragging{opacity:.4}
@@ -319,6 +328,7 @@ tr.func-group td{background:linear-gradient(90deg,#f0faf7,transparent 70%);font:
 .field{margin-bottom:14px}
 .field span,.field>label{display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px}
 .field b{color:var(--danger);margin-left:1px}
+.field .field-hint{display:block;margin-top:4px;font-size:11px;color:var(--text-muted)}
 input[type=text],input[type=number],input[type=date],input[type=datetime-local],input:not([type]),select,textarea{
   width:100%;min-height:44px;padding:10px 14px;border:1px solid rgba(18,110,92,.14);border-radius:14px;font:14px var(--font-sans);
   color:var(--text-primary);background:#fff;transition:border-color .18s ease,box-shadow .18s ease}
@@ -495,3 +505,7 @@ input:disabled,select:disabled,textarea:disabled{background:var(--bg-secondary);
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important}
 }
+/* Record Type (KPI vs Data) */
+.rec-pill{display:inline-block;font:700 10px/1.6 var(--font-sans);padding:0 8px;border-radius:6px;white-space:nowrap;vertical-align:middle}
+.rec-pill.rec-kpi{background:#e6f2ef;color:var(--primary-dark)}
+.rec-pill.rec-data{background:#fdf0e1;color:#9a5a12}

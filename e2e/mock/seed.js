@@ -41,6 +41,7 @@ SCHEMA.choices = {
     strategy_scope: { 620930000: 'Group', 620930001: 'KSA', 620930002: 'Egypt' },
   },
   strategy_kpis: {
+    cr18c_recordtype: { 1: 'KPI', 2: 'Data' },
     strategy_kpitype: { 620930000: 'Outcome', 620930001: 'Output', 620930002: 'Sub Outcome', 620930003: 'Sub Output', 620930004: 'Process', 620930005: 'Sub Process', 620930006: 'Input' },
     strategy_aggregatetype: { 989230000: 'Percentage', 989230001: 'Value' },
     strategy_kpilevel: { 620930000: 'Old', 620930001: 'New' },
@@ -166,7 +167,7 @@ export function buildSeed() {
         btm_kpiownerrole: lk('anoyer_role', ID.roleFinMgr),
       },
       {
-        id: ID.kpiClaims, strategy_name: 'Claims Submitted', cr18c_kpicode: 'KPI-002', strategy_kpitype: 620930001, btm_kpilayer: 2,
+        id: ID.kpiClaims, strategy_name: 'Claims Submitted', cr18c_kpicode: 'KPI-002', cr18c_recordtype: 2, strategy_kpitype: 620930001, btm_kpilayer: 2,
         btm_polarity: 1, strategy_aggregatetype: 989230001, btm_status: 1,
         strategy_department: lk('cr603_chklst_departments', ID.deptFinance), strategy_function: lk('hr_function', ID.funcRevenue),
         strategy_process: lk('strategy_process', ID.procClaims),

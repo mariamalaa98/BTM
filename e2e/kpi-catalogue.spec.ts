@@ -31,7 +31,7 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await expect(next).toContainText("Claims Submitted");
     await parent.locator(".kpitree-expander").click();
     await expect(body.locator("tr", { hasText: "Claims Submitted" })).toHaveCount(0);
-    await expect(body.locator(".table-foot")).toHaveText("4 KPI(s)");
+    await expect(body.locator(".table-foot")).toHaveText("4 record(s) · 3 KPI · 1 Data");
     await page.getByRole("button", { name: "Expand all" }).click();
     await expect(body.locator("tr.kc-child", { hasText: "Claims Submitted" })).toHaveCount(1);
     await page.getByRole("button", { name: "Collapse all" }).click();
@@ -42,25 +42,27 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await setScope(page, undefined, "Revenue Cycle");
     const body = page.locator("#setup-kpi-body");
     await expect(body.locator("tbody tr")).toHaveCount(4);
-    await expect(body.locator(".table-foot")).toHaveText("4 KPI(s)");
+    await expect(body.locator(".table-foot")).toHaveText("4 record(s) · 3 KPI · 1 Data");
     // View mode: values are shown as plain text, nothing is editable.
     const locked = body.locator("tr", { hasText: "Collection Rate" });
-    await expect(locked.locator("td").nth(1)).toHaveText("Outcome");
-    await expect(locked.locator("td").nth(2)).toHaveText("Percentage");
-    await expect(locked.locator("td").nth(3)).toHaveText("Effect");
+    await expect(locked.locator("td").nth(1)).toHaveText("KPI");
+    await expect(locked.locator("td").nth(2)).toHaveText("Outcome");
+    await expect(locked.locator("td").nth(3)).toHaveText("Percentage");
+    await expect(locked.locator("td").nth(4)).toHaveText("Effect");
     await expect(body.locator("select, input")).toHaveCount(0);
     const row = await unlock(page, "Collection Rate");
-    await expect(row.locator("select").nth(0)).toHaveValue("620930000"); // Type: Outcome
-    await expect(row.locator("select").nth(1)).toHaveValue("989230000"); // Aggregation: Percentage
-    await expect(row.locator("select").nth(2)).toHaveValue("3"); // Layer: Effect
+    await expect(row.locator("select").nth(0)).toHaveValue("1"); // Record Type: KPI
+    await expect(row.locator("select").nth(1)).toHaveValue("620930000"); // Type: Outcome
+    await expect(row.locator("select").nth(2)).toHaveValue("989230000"); // Aggregation: Percentage
+    await expect(row.locator("select").nth(3)).toHaveValue("3"); // Layer: Effect
   });
 
   test("empty Type / Aggregation / Layer / Process show '— not set —' instead of a fake value", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
-    for (const i of [1, 2, 3, 5]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
+    for (const i of [2, 3, 4, 6]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
     const row = await unlock(page, "Unclassified KPI");
-    for (const i of [0, 1, 2, 4]) {
+    for (const i of [1, 2, 3, 5]) {
       await expect(row.locator("select").nth(i)).toHaveValue("");
       await expect(row.locator("select").nth(i).locator("option:checked")).toHaveText("— not set —");
     }
@@ -69,15 +71,37 @@ test.describe("1 · Setup — KPI Catalogue", () => {
   test("changing a cell saves immediately", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const row = await unlock(page, "Unclassified KPI");
-    await pick(page, row.locator("select").nth(2), "Driver");
+    await pick(page, row.locator("select").nth(3), "Driver");
     await expect(toast(page, "Saved")).toBeVisible();
     expect((await dv.find("strategy_kpis", ID.kpiBlank))?.btm_kpilayer).toBe(2);
     // The row stays unlocked after a save; Done locks it again and shows the new value.
-    await expect(row.locator("select").nth(2)).toHaveValue("2");
+    await expect(row.locator("select").nth(3)).toHaveValue("2");
     await row.getByRole("button", { name: "Done" }).click();
     const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
-    await expect(locked.locator("td").nth(3)).toHaveText("Driver");
+    await expect(locked.locator("td").nth(4)).toHaveText("Driver");
     await expect(page.locator("#setup-kpi-body select")).toHaveCount(0);
+  });
+
+  test("Record Type: KPI / Data tag, filter tabs and inline change", async ({ page, dv }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    const body = page.locator("#setup-kpi-body");
+    await expect(body.locator("tr", { hasText: "Claims Submitted" }).locator(".rec-pill")).toHaveText("Data");
+    // A KPI saved before the column existed counts as a KPI.
+    await expect(body.locator("tr", { hasText: "Unclassified KPI" }).locator(".rec-pill")).toHaveText("KPI");
+    const tabs = body.locator(".rec-filter button");
+    await expect(tabs).toHaveText(["All (4)", "KPIs (3)", "Data (1)"]);
+    await tabs.filter({ hasText: "Data" }).click();
+    await expect(body.locator("tbody tr")).toHaveCount(1);
+    await expect(body.locator("tbody tr")).toContainText("Claims Submitted");
+    await tabs.filter({ hasText: "KPIs" }).click();
+    await expect(body.locator("tbody tr")).toHaveCount(3);
+    await expect(body).not.toContainText("Claims Submitted");
+    await tabs.filter({ hasText: "All" }).click();
+    const row = await unlock(page, "Unclassified KPI");
+    await pick(page, row.locator("select").nth(0), "Data");
+    await expect(toast(page, "Saved")).toBeVisible();
+    expect((await dv.find("strategy_kpis", ID.kpiBlank))?.cr18c_recordtype).toBe(2);
+    await expect(tabs).toHaveText(["All (4)", "KPIs (2)", "Data (2)"]);
   });
 
   test("only one row is editable at a time", async ({ page }) => {
@@ -92,7 +116,7 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await setScope(page, undefined, "Revenue Cycle");
     await dv.failNext("update", "strategy_kpis", "Privilege check failed");
     const row = await unlock(page, "Collection Rate");
-    await pick(page, row.locator("select").nth(1), "Value", { verify: false });
+    await pick(page, row.locator("select").nth(2), "Value", { verify: false });
     await expect(errorToast(page, "Save failed")).toContainText("Privilege check failed");
     expect((await dv.find("strategy_kpis", ID.kpiCollection))?.strategy_aggregatetype).toBe(989230000);
   });
@@ -180,7 +204,7 @@ test.describe("1 · Setup — KPI Catalogue", () => {
       await expect(page.locator("#setup-kpi-body tbody tr")).toHaveCount(5);
       await expect(page.locator("#setup-kpi-body")).toContainText("First Pass Claim Rate");
       const kpi = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "First Pass Claim Rate");
-      expect(kpi).toMatchObject({ btm_status: 1, _strategy_function_value: ID.funcRevenue });
+      expect(kpi).toMatchObject({ btm_status: 1, cr18c_recordtype: 1, _strategy_function_value: ID.funcRevenue });
     });
 
     test("List / Hierarchy tabs switch views inside the catalogue", async ({ page }) => {

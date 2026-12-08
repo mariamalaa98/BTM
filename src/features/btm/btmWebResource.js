@@ -83,7 +83,7 @@ const NAVPROP={}; // NAVPROP[entity][referencingAttribute] = @odata.bind navigat
 /* field logical names */
 const F = {
   proc:{cls:'strategy_processtype',parent:'strategy_mainprocess',dept:'strategy_department',func:'strategy_function',section:'strategy_section',role:'btm_processrole',code:'btm_processcode',sector:'btm_sector',scope:'strategy_scope',seq:'strategy_sequence',status:'btm_status',pct:'btm_policycoveragetype',desc:'btm_description',cova:'btm_coverageactivity',covw:'btm_coverageworkflow',covre:'btm_coveragerelatedentity',covpo:'btm_coveragepolicy',covk:'btm_coveragekpi'},
-  kpi:{code:'cr18c_kpicode',ctx:'btm_kpicontextid',ktype:'strategy_kpitype',layer:'btm_kpilayer',pol:'btm_polarity',sector:'btm_sector',dept:'strategy_department',func:'strategy_function',section:'btm_section',process:'strategy_process',formula:'btm_kpiformula',num:'btm_numerator',den:'btm_denominator',unit:'btm_unitofmeasure',agg:'strategy_aggregatetype',sev:'btm_thresholdseverity',inv:'btm_investigationsteps',src:'btm_sourcesystem',dsfact:'btm_datasourcefact',ref:'btm_refreshfrequency',mfreq:'btm_measurementfrequency',tech:'btm_techowner',region:'btm_region',regionLk:'strategy_region',level:'strategy_kpilevel',owner:'btm_kpiownerrole',fowner:'btm_functionowner',aowner:'btm_actionowner',eowner:'btm_escalationowner',dataowner:'btm_dataowner',status:'btm_status',phase:'btm_setupphase',pm:'btm_pmhandoffstatus',revby:'btm_bireviewedby',revdate:'btm_birevieweddate',revcomment:'btm_bireviewcomment',def:'btm_businessdefinition',bname:'btm_kpibusinessname'},
+  kpi:{code:'cr18c_kpicode',rtype:'cr18c_recordtype',ctx:'btm_kpicontextid',ktype:'strategy_kpitype',layer:'btm_kpilayer',pol:'btm_polarity',sector:'btm_sector',dept:'strategy_department',func:'strategy_function',section:'btm_section',process:'strategy_process',formula:'btm_kpiformula',num:'btm_numerator',den:'btm_denominator',unit:'btm_unitofmeasure',agg:'strategy_aggregatetype',sev:'btm_thresholdseverity',inv:'btm_investigationsteps',src:'btm_sourcesystem',dsfact:'btm_datasourcefact',ref:'btm_refreshfrequency',mfreq:'btm_measurementfrequency',tech:'btm_techowner',region:'btm_region',regionLk:'strategy_region',level:'strategy_kpilevel',owner:'btm_kpiownerrole',fowner:'btm_functionowner',aowner:'btm_actionowner',eowner:'btm_escalationowner',dataowner:'btm_dataowner',status:'btm_status',phase:'btm_setupphase',pm:'btm_pmhandoffstatus',revby:'btm_bireviewedby',revdate:'btm_birevieweddate',revcomment:'btm_bireviewcomment',def:'btm_businessdefinition',bname:'btm_kpibusinessname'},
   act:{process:'btm_parentprocess',name:'btm_activityname',seq:'btm_sequenceorder',type:'btm_activitytype',role:'btm_performerrole',ls:'btm_linkedsystem',sla:'btm_sla',status:'btm_status',desc:'btm_description'},
   wf:{name:'btm_workflowname',owner:'btm_owner',ver:'btm_version',status:'btm_status',ai:'btm_aireadableflag',desc:'btm_description',bpmn:'btm_bpmnfile'},
   wfp:{wf:'btm_workflow',proc:'btm_process'},
@@ -133,6 +133,7 @@ const CH = {
   measurementFreq:m('Daily','Weekly','Monthly','Quarterly','Annually'),
   region:m('KSA','Egypt'),
   // existing strategy choices — REAL option values (not 1-based)
+  recordType:{1:'KPI',2:'Data'},
   kpiType:{620930000:'Outcome',620930001:'Output',620930002:'Sub Outcome',620930003:'Sub Output',620930004:'Process',620930005:'Sub Process',620930006:'Input'},
   aggRule:{989230000:'Percentage',989230001:'Value'},
   kpiLevel:{620930000:'Old',620930001:'New'},
@@ -266,13 +267,23 @@ const refName=(entity,id)=>{const r=(CACHE[cacheKey(entity)]||[]).find(x=>recId(
 /* Process pickers: filter by dept/func, label with Main/Sub */
 const procSeqOf=p=>{const s=p[F.proc.seq];return (s==null||s==='')?9999:+s;};
 const procIsSub=p=>p[F.proc.cls]===620930001;
+/* Explains an empty Primary Process list: names the scope and the functions that do have processes. */
+function kpiNoProcNote(deptId,funcId){
+  if(procOptsFiltered(deptId,funcId,'',false,''))return '';
+  const inDept=(CACHE.process||[]).filter(p=>lid(p,F.proc.dept)===deptId);
+  const scope=esc(refName(T.dept,deptId)||'this department')+(funcId?' / '+esc(refName(T.func,funcId)):'');
+  if(!inDept.length)return `<div class="inline-note">No processes exist in <b>${scope}</b> yet. Add one on the <b>Processes</b> page, then come back to pick it.</div>`;
+  const funcs=[...new Set(inDept.map(p=>refName(T.func,lid(p,F.proc.func))).filter(Boolean))];
+  return `<div class="inline-note">No processes in <b>${scope}</b>. This department's ${inDept.length} process(es) belong to ${funcs.length?'<b>'+funcs.map(esc).join('</b>, <b>')+'</b>':'other functions'}. Change the Function at the top of the page, or add a process for this function on the <b>Processes</b> page.</div>`;
+}
 function procOptsFiltered(deptId,funcId,selected,onlyMains,excludeId){
   return (CACHE.process||[]).filter(p=>{const pid=recId(p);
       if(selected&&pid===selected)return true;          // always keep the current selection visible
       if(excludeId&&pid===excludeId)return false;
       if(onlyMains&&procIsSub(p))return false;
       if(deptId&&lid(p,F.proc.dept)!==deptId)return false;
-      if(funcId&&lid(p,F.proc.func)!==funcId)return false;return true;})
+      // A process with no Function set belongs to its whole department, so it is offered for every function in it.
+      if(funcId&&lid(p,F.proc.func)&&lid(p,F.proc.func)!==funcId)return false;return true;})
     .sort((a,b)=>procSeqOf(a)-procSeqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b)))
     .map(p=>{const pid=recId(p);return `<option value="${pid}" ${selected===pid?'selected':''}>${esc(nameOf(T.process,p))} · ${procIsSub(p)?'Sub':'Main'}</option>`;}).join('');
 }
@@ -599,12 +610,16 @@ function parseSheet(ws,shared){
 }
 function downloadBytes(name,bytes){const b=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500);}
 /* KPI export/import — all mandatory KPI metadata, round-trippable CSV (id is the key) */
+// Record Type (cr18c_recordtype): 1 = KPI, 2 = Data. Records saved before the column existed count as KPI.
+const REC_KPI=1, REC_DATA=2;
+const kpiRecType=k=>+(k&&k[F.kpi.rtype])===REC_DATA?REC_DATA:REC_KPI;
 function KCOLS(){return [
   {h:'id',exp:k=>recId(k),key:true},
   {h:'KPI Code',exp:k=>k[F.kpi.code]||''},
   {h:'KPI Name',exp:k=>k[PRIMARY[T.kpi]]||'',imp:(p,v)=>{if(v!=='')p[PRIMARY[T.kpi]]=v;}},
   {h:'KPI Business Name',exp:k=>k[F.kpi.bname]||'',imp:(p,v)=>{p[F.kpi.bname]=v;}},
   {h:'Business Definition',exp:k=>k[F.kpi.def]||'',imp:(p,v)=>{p[F.kpi.def]=v;}},
+  {h:'Record Type',exp:k=>CH.recordType[kpiRecType(k)],imp:(p,v)=>{const x=chVal(CH.recordType,v);if(x!=null)p[F.kpi.rtype]=x;}},
   {h:'KPI Type',exp:k=>CH.kpiType[k[F.kpi.ktype]]||'',imp:(p,v)=>{const x=chVal(CH.kpiType,v);if(x!=null)p[F.kpi.ktype]=x;}},
   {h:'KPI Layer',exp:k=>CH.kpiLayer[k[F.kpi.layer]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLayer,v);if(x!=null)p[F.kpi.layer]=x;}},
   {h:'Polarity',exp:k=>CH.polarity[k[F.kpi.pol]]||'',imp:(p,v)=>{const x=chVal(CH.polarity,v);if(x!=null)p[F.kpi.pol]=x;}},
@@ -625,8 +640,8 @@ function KCOLS(){return [
   {h:'KPI Level',exp:k=>CH.kpiLevel[k[F.kpi.level]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLevel,v);if(x!=null)p[F.kpi.level]=x;}},
   {h:'Status',exp:k=>CH.kpiStatus[k[F.kpi.status]]||'',imp:(p,v)=>{const x=chVal(CH.kpiStatus,v);if(x!=null)p[F.kpi.status]=x;}}
 ];}
-const CHOICE_DEFS=()=>[['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],['Threshold Severity',CH.thresholdSev],['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',CH.kpiStatus],['Impact',CH.impactDir]];
-const KVALID={'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Threshold Severity':{ch:'Threshold Severity'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
+const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],['Threshold Severity',CH.thresholdSev],['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',CH.kpiStatus],['Impact',CH.impactDir]];
+const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Threshold Severity':{ch:'Threshold Severity'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
 async function exportKpis(){
   const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
   let all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
@@ -1581,7 +1596,7 @@ function hierRender(){
     const tip=esc(nameOf(T.kpi,k)+(k[F.kpi.code]?'  ·  '+k[F.kpi.code]:'')+(proc?'  ·  '+proc:''));
     const style=loose?'':`left:${n.x}px;top:${n.y}px;`;
     return `<div class="hier-node ${tcls}${loose?' is-loose':''}" role="button" tabindex="0" draggable="${_hier.saving?'false':'true'}" data-kpi-id="${n.id}" data-edge="${n.edgeKey||''}" title="${tip}" style="${style}width:${nodeW}px;height:${nodeH}px" onclick="hierNodeClick(event,'${n.id}')" ondblclick="hierNodeDblClick(event,'${n.id}')" ondragstart="hierDnDStart(event)" ondragend="hierDnDEnd(event)" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)">
-      <div class="hn-top"><span class="hn-layer">${loose?'Not linked':'Layer '+(n.depth+1)}</span><span class="kpitree-badge ${tcls}">${esc(CH.kpiType[t]||'Unspecified')}</span></div>
+      <div class="hn-top"><span class="hn-layer hl-${Math.min(n.depth+1,6)}" title="${loose?'Not linked yet — top level on its own':'Level in the Parent → Child tree'}">Layer ${n.depth+1}</span><span class="kpitree-badge ${tcls}">${esc(CH.kpiType[t]||'Unspecified')}</span></div>
       <strong>${esc(nameOf(T.kpi,k))}</strong>
       <small>${esc(k[F.kpi.code]||'—')}${proc?' · '+esc(proc):''}</small>
     </div>`;
@@ -1781,15 +1796,16 @@ async function viewKpi(id){
   const biDone=k[F.kpi.src]!=null&&k[F.kpi.dsfact]&&k[F.kpi.region]!=null&&k[F.kpi.level]!=null;
   const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:var(--text-muted)">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
   const kEdit=Object.assign({__id:id},k);
+  const isData=kpiRecType(k)===REC_DATA;   // Data records do not show KPI-only fields
   $('#view').innerHTML=`${fromCatalogue()?`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>`:`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>`}
-    <div class="record-head"><div><div class="eyebrow">KPI · Layer ${esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
-      <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${statusBadge(st)}</div>
+    <div class="record-head"><div><div class="eyebrow">${isData?'Data':'KPI · Layer '+esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
+      <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${recTypePill(k)} ${statusBadge(st)}</div>
       <div class="head-actions">${k[F.kpi.status]===1?`<button class="btn primary" onclick="submitKpi('${id}')">Submit for BI Review</button>`:''}<button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
     ${review}
     <div class="overview-grid" style="margin-top:16px">
       <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
-        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd><dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
-        <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd><dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>
+        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Record Type</dt><dd>${CH.recordType[kpiRecType(k)]}</dd>${isData?'':`<dt>KPI Type</dt><dd>${esc(fv(k,F.kpi.ktype)||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd>`}<dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
+        <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd>${isData?'':`<dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>`}
         ${SHOW_THRESHOLDS?`<dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd>`:''}<dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
       <div class="surface"><h3>${SHOW_RACI?'Scope &amp; RACI':'Scope'}</h3><dl class="details">
         <dt>Department</dt><dd>${esc(lnm(k,F.kpi.dept))}</dd><dt>Function</dt><dd>${esc(lnm(k,F.kpi.func))}</dd><dt>Process</dt><dd>${esc(lnm(k,F.kpi.process)||'—')}</dd>
@@ -1860,23 +1876,30 @@ async function doKpiReject(id){const c=document.getElementById('rej').value.trim
 
 /* ---- KPI builder: author-stage fields. BI-review fields are filled on the BI Review screen ---- */
 const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookups excluded
-  identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_ktype','KPI Type'],['k_layer','KPI Layer'],['k_pol','Polarity']],
+  identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_rtype','Record Type'],['k_ktype','KPI Type'],['k_layer','KPI Layer'],['k_pol','Polarity']],
   process:[['k_proc','Primary Process']],
   formula:[['k_formula','KPI Formula'],['k_unit','Unit of Measure'],['k_agg','Aggregation Rule']],
   thresholds:[['k_sev','Threshold Severity']]
 };
+// A Data record (Record Type = Data) needs only: KPI Name, Business Name, Polarity, Primary Process,
+// Unit of Measure and Aggregation Rule (Department / Function come from the scope).
+// These KPI-only fields are hidden for it, not validated, and cleared on save:
+const KDATA_HIDDEN=new Set(['k_def','k_ktype','k_layer','k_formula']);
+const kpiOnlyFields=()=>[F.kpi.def,F.kpi.ktype,F.kpi.layer,F.kpi.formula];
 const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
 // RACI is hidden until the org design is finalised. Step numbers stay fixed, and role values already on a KPI are kept on save.
 const SHOW_RACI=false;
 // Thresholds & Decision Rules are hidden from KPI Setup the same way. Existing severity and rules are kept on save.
 const SHOW_THRESHOLDS=false;
 const KSTEPS=KTABS.map((n,i)=>({n,step:i+1})).filter(t=>(SHOW_RACI||t.n!=='RACI')&&(SHOW_THRESHOLDS||t.n!=='Thresholds & Rules'));
-const reqTabOf={k_name:1,k_bname:1,k_def:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
+// A Data record has no driver bindings, so its builder has no Drivers step.
+const kpiSteps=isData=>isData?KSTEPS.filter(t=>t.n!=='Drivers'):KSTEPS;
+const reqTabOf={k_name:1,k_bname:1,k_def:1,k_rtype:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
 
 /* BI-review mandatory (filled by BI on the review screen) — role lookups (Data Owner) excluded */
 const BIREQ=[['b_src','Source System'],['b_dsfact','Data Source (Fact)'],['b_ref','Refresh Frequency'],['b_mfreq','Measurement Frequency'],['b_tech','Tech Owner'],['b_region','Region'],['b_level','KPI Level']];
 
-const KDEFAULTS=()=>{const o={};o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
+const KDEFAULTS=()=>{const o={};o[F.kpi.rtype]=REC_KPI;o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
 function newKpi(){
   if(!APP.ctx.dept||!APP.ctx.func){toast('Pick scope first','Set Department and Function in the context bar before creating a KPI',true);return;}
   APP._kediting=''; APP._kstep=1;
@@ -1888,7 +1911,7 @@ async function editKpi(id){
   const d={ __drivers:[],__paths:[],__cross:[],__rules:[] };
   Object.assign(d, KDEFAULTS());  // defaults underneath, so unset choices are still valid/editable
   // scalar + choice fields
-  ['ktype','layer','pol','level','region','unit','agg','sev','src','ref','mfreq','tech'].forEach(f=>{ if(k[F.kpi[f]]!==undefined&&k[F.kpi[f]]!==null)d[F.kpi[f]]=k[F.kpi[f]]; });
+  ['rtype','ktype','layer','pol','level','region','unit','agg','sev','src','ref','mfreq','tech'].forEach(f=>{ if(k[F.kpi[f]]!==undefined&&k[F.kpi[f]]!==null)d[F.kpi[f]]=k[F.kpi[f]]; });
   [PRIMARY[T.kpi],F.kpi.code,F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(f=>{ if(k[f]!=null)d[f]=k[f]; });
   // lookups
   d.__proc=lid(k,F.kpi.process)||''; d.__section=lid(k,F.kpi.section)||''; d.__dept=lid(k,F.kpi.dept)||''; d.__func=lid(k,F.kpi.func)||'';
@@ -1909,19 +1932,24 @@ async function editKpi(id){
 function fieldSel(id,map,val,req){return `<div class="field"><span>${id}</span></div>`;}
 function kpiBuilder(){
   const id=APP._kediting||''; APP._kdraft=APP._kdraft||{__drivers:[],__paths:[],__cross:[],__rules:[]};
-  const step=APP._kstep||1; const d=APP._kdraft;
+  const d=APP._kdraft;
+  const isData=+d[F.kpi.rtype]===REC_DATA;   // Data records: KPI-only fields (KDATA_HIDDEN) and the Drivers step are not shown
+  const steps=kpiSteps(isData);
+  if(!steps.some(t=>t.step===APP._kstep))APP._kstep=1;   // e.g. on Drivers when the record became Data
+  const step=APP._kstep||1;
   const g=(f,fb)=>d[f]!==undefined&&d[f]!==null?d[f]:fb;
   const kdept=id?(d.__dept||APP.ctx.dept):APP.ctx.dept; const kfunc=id?(d.__func||APP.ctx.func):APP.ctx.func;
-  const bar=KSTEPS.map((t,i)=>`<button class="${step===t.step?'active':(step>t.step?'done':'')}" onclick="APP._kstep=${t.step};rebuildKpi()"><span>${i+1}</span>${t.n}</button>`).join('');
-  const pos=KSTEPS.findIndex(t=>t.step===step); const prev=KSTEPS[pos-1], next=KSTEPS[pos+1];
+  const bar=steps.map((t,i)=>`<button class="${step===t.step?'active':(step>t.step?'done':'')}" onclick="APP._kstep=${t.step};rebuildKpi()"><span>${i+1}</span>${t.n}</button>`).join('');
+  const pos=steps.findIndex(t=>t.step===step); const prev=steps[pos-1], next=steps[pos+1];
   const M='<b>*</b>';
   let f='';
   if(step===1) f=`<div class="form-grid">
     <div class="field wide"><span>KPI Name ${M}</span><input id="k_name" value="${esc(g(PRIMARY[T.kpi],'')||'')}"></div>
     <div class="field wide"><span>KPI Business Name ${M}</span><input id="k_bname" value="${esc(g(F.kpi.bname,'')||'')}"></div>
-    <div class="field wide"><span>Business Definition ${M}</span><textarea id="k_def">${esc(g(F.kpi.def,'')||'')}</textarea></div>
-    <div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>
-    <div class="field"><span>KPI Layer ${M}</span><select id="k_layer">${selOpts(CH.kpiLayer,g(F.kpi.layer,2))}</select></div>
+    ${isData?'':`<div class="field wide"><span>Business Definition ${M}</span><textarea id="k_def">${esc(g(F.kpi.def,'')||'')}</textarea></div>`}
+    <div class="field"><span>Record Type ${M}</span><select id="k_rtype" onchange="rebuildKpi()">${selOpts(CH.recordType,g(F.kpi.rtype,REC_KPI))}</select><small class="field-hint">Choose <strong>Data</strong> if it is not a KPI type (a raw figure, count or input value).</small></div>
+    ${isData?'':`<div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>
+    <div class="field"><span>KPI Layer ${M}</span><select id="k_layer">${selOpts(CH.kpiLayer,g(F.kpi.layer,2))}</select></div>`}
     <div class="field"><span>Polarity ${M}</span><select id="k_pol">${selOpts(CH.polarity,g(F.kpi.pol,1))}</select></div></div>
     <div class="inline-note">KPI Code &amp; Context ID are generated on save. Source, Region, KPI Level and BI fields are completed at <b>BI Review</b>.</div>`;
   else if(step===2) f=`<div class="form-grid">
@@ -1929,11 +1957,11 @@ function kpiBuilder(){
     <div class="field"><span>Function</span><select id="k_func" disabled>${refOpts(T.func,id?(d.__func||APP.ctx.func):APP.ctx.func)}</select></div>
     <div class="field wide"><span>Section <small style="color:var(--text-muted)">(optional)</small></span><select id="k_section"><option value="">— none —</option>${refOpts(T.section,d.__section||'')}</select></div></div>
     <div class="inline-note">Department &amp; Function are inherited from the context bar and locked. Sector is derived automatically.</div>`;
-  else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>`
+  else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>${kpiNoProcNote(kdept,kfunc)}`
     + relatedSection('paths','Process Paths',['Type','Process','Seq'],d.__paths.map(p=>[CH.pathType[p.type]||'—',p.processName||refName(T.process,p.process),p.seq]),
       `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,'')}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
   else if(step===4) f=`<div class="form-grid">
-    <div class="field wide"><span>KPI Formula (business expression) ${M}</span><textarea id="k_formula" placeholder="e.g. Booked Patients / Total Leads × 100">${esc(g(F.kpi.formula,'')||'')}</textarea></div>
+    ${isData?'':`<div class="field wide"><span>KPI Formula (business expression) ${M}</span><textarea id="k_formula" placeholder="e.g. Booked Patients / Total Leads × 100">${esc(g(F.kpi.formula,'')||'')}</textarea></div>`}
     <div class="field"><span>Unit of Measure ${M}</span><select id="k_unit" onchange="rebuildKpi()">${selOpts(CH.unit,g(F.kpi.unit,1))}</select></div>
     <div class="field"><span>Aggregation Rule ${M}</span><select id="k_agg">${selOpts(CH.aggRule,g(F.kpi.agg,989230000))}</select></div>
     ${(+g(F.kpi.unit,1)===7)?`<div class="field"><span>Numerator Measure</span><input id="k_num" value="${esc(g(F.kpi.num,'')||'')}"></div>
@@ -1987,7 +2015,7 @@ function addCross(){collectKpi();const fn=gv('cf_func');if(!fn){toast('Contribut
 function collectKpi(){
   const g=k=>{const e=document.getElementById(k);return e?e.value:undefined;};
   const txt={k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_num:F.kpi.num,k_den:F.kpi.den,k_inv:F.kpi.inv,k_dsfact:F.kpi.dsfact};
-  const cho={k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech};
+  const cho={k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech};
   const look={k_proc:'__proc',k_section:'__section',k_owner:'__owner',k_fowner:'__fowner',k_aowner:'__aowner',k_eowner:'__eowner',k_dataowner:'__dataowner'};
   Object.keys(txt).forEach(k=>{const v=g(k);if(v!==undefined)APP._kdraft[txt[k]]=v;});
   Object.keys(cho).forEach(k=>{const v=g(k);if(v!==undefined&&v!=='')APP._kdraft[cho[k]]=+v;});
@@ -2001,16 +2029,18 @@ async function saveKpi(){
   // mandatory validation (role lookups excluded by design)
   for(const [grpName,grp] of Object.entries(KREQ)) for(const [idk,label] of grp){
     if(grpName==='thresholds'&&!SHOW_THRESHOLDS) continue;
+    if(+d[F.kpi.rtype]===REC_DATA&&KDATA_HIDDEN.has(idk)) continue;   // KPI-only fields are hidden for Data records
     const fieldKey = ({k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_dsfact:F.kpi.dsfact})[idk];
     const lookKey = ({k_proc:'__proc'})[idk];
-    const choKey = ({k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
+    const choKey = ({k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
     const val = fieldKey?d[fieldKey] : lookKey?d[lookKey] : choKey?d[choKey] : undefined;
     if(val===undefined||val===null||String(val).trim()===''){ toast('Missing required field',label+' is required',true); gotoReqTab(idk); return; }
   }
   const payload={};
   payload[PRIMARY[T.kpi]]=d[PRIMARY[T.kpi]];
   [F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
-  [F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,F.kpi.sev,F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  [F.kpi.rtype,F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,F.kpi.sev,F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  if(+d[F.kpi.rtype]===REC_DATA) kpiOnlyFields().forEach(fk=>{payload[fk]=null;});   // a Data record keeps no KPI-only values
   if(!id){payload[F.kpi.status]=1;payload[F.kpi.phase]=1;}
   const deptId=id?(d.__dept||APP.ctx.dept):APP.ctx.dept, funcId=id?(d.__func||APP.ctx.func):APP.ctx.func;
   if(deptId)Object.assign(payload,B(T.kpi,F.kpi.dept,T.dept,deptId));
@@ -2033,7 +2063,8 @@ async function saveKpi(){
     if(!saved||saved[F.kpi.ctx]!==ctxId){const cu={};cu[F.kpi.ctx]=ctxId;await U(T.kpi,kid,cu);}
     // create the staged related records (skip those already saved)
     for(const p of d.__paths) if(!p.__id){const r={};r[F.path.type]=p.type;r[F.path.seq]=p.seq;Object.assign(r,B(T.path,F.path.kpi,T.kpi,kid),B(T.path,F.path.process,T.process,p.process));await C(T.path,r);}
-    for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
+    // Data records take no driver bindings: bindings staged before switching to Data are not created.
+    if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
     for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await C(T.crossfn,r);}
     for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
     // delete related records the user removed from the form
@@ -2158,7 +2189,7 @@ async function viewSetupKpis(){
     // as belonging to every Region rather than excluded from all of them (same reasoning already
     // applied to Business Unit's ownership field earlier in this build).
     if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},${F.kpi.agg},${F.kpi.layer},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
+    const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.rtype},${F.kpi.ktype},${F.kpi.agg},${F.kpi.layer},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
     const filterStr=c.join(' and ');
     // rawList (not L()) so a rejected filter surfaces its real Dataverse message here instead of
     // being swallowed into a generic toast — same technique that already paid off on Org Linkage.
@@ -2232,9 +2263,16 @@ async function orgKpiCreate(){
     if(regionDropped) toast('Region not saved','Could not find a Region lookup on pm_orgoutput in Dataverse metadata — the Org Output was created without it',true);
   }catch(e){toast('Create failed',(e&&e.message)||'',true);}
 }
+/* Record Type filter tabs: All / KPIs / Data. */
+function setupKcRecFilter(v){APP._kcRec=v||'';setupKcRerender();}
+const recTypePill=k=>{const d=kpiRecType(k)===REC_DATA;return `<span class="rec-pill ${d?'rec-data':'rec-kpi'}">${d?'Data':'KPI'}</span>`;};
 function setupKpiTableHtml(){
-  const rows=setupKpiRows();
-  if(!rows.length)return `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
+  const all=setupKpiRows();
+  const want=APP._kcRec==='data'?REC_DATA:APP._kcRec==='kpi'?REC_KPI:0;
+  const rows=want?all.filter(k=>kpiRecType(k)===want):all;
+  const nData=all.filter(k=>kpiRecType(k)===REC_DATA).length;
+  const recTabs=`<div class="view-toggle rec-filter">${[['','All',all.length],['kpi','KPIs',all.length-nData],['data','Data',nData]].map(([v,l,n])=>`<button class="${(APP._kcRec||'')===v?'active':''}" onclick="setupKcRecFilter('${v}')">${l} (${n})</button>`).join('')}</div>`;
+  if(!rows.length)return (all.length?`<div class="kpitree-toolbar">${recTabs}</div>`:'')+ `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
   const collapsed=APP._kcCollapsed||(APP._kcCollapsed=new Set());
   // Parent → Child tree from the driver bindings, the same order and nesting as KPI Setup's list.
   const kpiCell=n=>{
@@ -2262,6 +2300,7 @@ function setupKpiTableHtml(){
       const proc=lid(k,F.kpi.process);const procRec=proc&&(CACHE.process||[]).find(p=>recId(p)===proc);
       return `<tr class="kc-locked${lvl}">
       ${kpiCell(n)}
+      <td>${recTypePill(k)}</td>
       <td>${txt(CH.kpiType[k[F.kpi.ktype]])}</td>
       <td>${txt(CH.aggRule[k[F.kpi.agg]])}</td>
       <td>${txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
@@ -2272,6 +2311,7 @@ function setupKpiTableHtml(){
     }
     return `<tr class="kc-editing${lvl}">
       ${kpiCell(n)}
+      <td><select onchange="setupKcSetChoice('${id}','rtype',this.value)">${choiceOpts(CH.recordType,kpiRecType(k))}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
       <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
@@ -2280,8 +2320,8 @@ function setupKpiTableHtml(){
       <td class="row-actions"><button class="btn sm primary" onclick="setupKcEdit('')">Done</button><button class="btn sm" onclick="editKpi('${id}')" title="Open the KPI builder with every field">All fields</button></td>
     </tr>`;
   }).join('');
-  const toolbar=`<div class="kpitree-toolbar"><span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="setupKcExpandAll(true)">Expand all</button><button class="btn sm" onclick="setupKcExpandAll(false)">Collapse all</button></div></div>`;
-  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} KPI(s)</div></div>`;
+  const toolbar=`<div class="kpitree-toolbar">${recTabs}<span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="setupKcExpandAll(true)">Expand all</button><button class="btn sm" onclick="setupKcExpandAll(false)">Collapse all</button></div></div>`;
+  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Record</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} record(s) · ${all.length-nData} KPI · ${nData} Data</div></div>`;
 }
 function setupKcRerender(){const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();}
 function setupKcToggle(id){
@@ -3144,6 +3184,7 @@ async function boot(){
     try{bind("orgKpiCreate", orgKpiCreate);}catch(e){}
     try{bind("setupKpiTableHtml", setupKpiTableHtml);}catch(e){}
     try{bind("setupKcEdit", setupKcEdit);}catch(e){}
+    try{bind("setupKcRecFilter", setupKcRecFilter);}catch(e){}
     try{bind("setupKcToggle", setupKcToggle);}catch(e){}
     try{bind("setupKcExpandAll", setupKcExpandAll);}catch(e){}
     try{bind("setupKcSetChoice", setupKcSetChoice);}catch(e){}

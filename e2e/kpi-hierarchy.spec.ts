@@ -28,6 +28,11 @@ test.describe("KPI Hierarchy — org-chart tree with drag & drop", () => {
     await expect(box(page, ID.kpiCollection)).toContainText("KPI-001");
     await expect(box(page, ID.kpiCollection)).toContainText("Claims Submission");
     await expect(loose(page, ID.kpiDenial)).toBeVisible();
+    // Unlinked KPIs are top level on their own, so they show Layer 1 too.
+    await expect(loose(page, ID.kpiDenial).locator(".hn-layer")).toHaveText("Layer 1");
+    // Each layer has its own colour, like an org chart.
+    const bg = (id: string) => box(page, id).locator(".hn-layer").evaluate((e) => getComputedStyle(e).backgroundColor);
+    expect(await bg(ID.kpiCollection)).not.toBe(await bg(ID.kpiClaims));
     await expect(page.locator(".hier-draft")).toHaveCount(0);
   });
 

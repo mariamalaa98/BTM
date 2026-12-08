@@ -98,6 +98,11 @@ export const Strategy_kpisesbtm_unitofmeasure = {
   7: 'Ratio'
 } as const;
 export type Strategy_kpisesbtm_unitofmeasure = keyof typeof Strategy_kpisesbtm_unitofmeasure;
+export const Strategy_kpisescr18c_recordtype = {
+  1: 'KPI',
+  2: 'Data'
+} as const;
+export type Strategy_kpisescr18c_recordtype = keyof typeof Strategy_kpisescr18c_recordtype;
 export const Strategy_kpisespm_kpiclass = {
   1: 'Throughput',
   2: 'Conversion',
@@ -188,6 +193,7 @@ export interface Strategy_kpisesBase {
   cr18c_kpicode?: string;
   cr18c_mandatory?: boolean;
   "cr18c_Move@odata.bind"?: string;
+  cr18c_recordtype?: Strategy_kpisescr18c_recordtype;
   importsequencenumber?: number;
   overriddencreatedon?: string;
   pm_dailybreakdown?: boolean;
@@ -251,6 +257,7 @@ export interface Strategy_kpises extends Strategy_kpisesBase {
   btm_unitofmeasurename?: string;
   cr18c_mandatoryname?: string;
   cr18c_movename?: string;
+  cr18c_recordtypename?: string;
   createdbyname?: string;
   createdbyyominame: string;
   createdon?: string;
