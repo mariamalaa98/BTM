@@ -22,6 +22,9 @@ test.describe("1 · Setup — Driver Bindings", () => {
     await expect(sel.nth(1)).toHaveValue(ID.kpiClaims);
     await expect(sel.nth(2)).toHaveValue("1");
     await expect(rows.first().locator("input[type=number]").nth(0)).toHaveValue("60");
+    // Investigation Order is hidden: no Order column, only the Weight input.
+    await expect(page.locator("#setup-bind-body thead th")).toHaveText(["KPI", "", "Driver / Affects", "Impact", "Weight %", ""]);
+    await expect(rows.first().locator("input[type=number]")).toHaveCount(1);
   });
 
   test.describe("create", () => {

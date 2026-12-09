@@ -26,11 +26,11 @@ test.describe("App shell & navigation", () => {
     { label: "Driver Bindings", hash: "#/setup/bindings", title: "Driver Bindings" },
     { label: "Org Linkage", hash: "#/setup/orglinkage", title: "Org Linkage" },
     { label: "Processes", hash: "#/processes", title: "Processes" },
-    { label: "KPI Setup", hash: "#/kpis", title: "KPI Setup" },
   ];
 
   test("sidebar reaches every page and marks the current one", async ({ page }) => {
     await open(page, "#/setup/kpis");
+    await expect(page.locator(".side-item")).toHaveText(pages.map((p) => p.label)); // KPI Setup is hidden
     for (const p of pages) {
       await page.locator(".side-item", { hasText: p.label }).click();
       await expect(page).toHaveURL(new RegExp(p.hash.replace(/\//g, "\\/") + "$"));
@@ -84,7 +84,7 @@ test.describe("App shell & navigation", () => {
       localStorage.setItem(key, JSON.stringify({
         processes: { dept: ids.deptOps, func: ids.funcRevenue, region: ids.regionKsa, bu: "", pinned: false },
         setupLinks: { dept: "", func: "", region: ids.regionEgypt, bu: ids.buKsa, pinned: false },
-        kpis: { dept: "00000000-0000-4000-8000-999999999999", func: "", region: "", bu: "", pinned: false },
+        setupBind: { dept: "00000000-0000-4000-8000-999999999999", func: "", region: "", bu: "", pinned: false },
       }));
     }, ID);
     await page.reload();
@@ -97,13 +97,13 @@ test.describe("App shell & navigation", () => {
     await goHash(page, "#/setup/orglinkage");
     await expect(page.locator("#ctxRegion")).toHaveValue(ID.regionEgypt);
     await expect(page.locator("#ctxBu")).toHaveValue("");
-    // A Department that no longer exists falls back to All departments.
-    await goHash(page, "#/kpis");
-    await expect(page.locator("#ctxDept")).toHaveValue("");
+    // A Department that no longer exists is dropped (a Setup page then opens on its first department).
+    await goHash(page, "#/setup/bindings");
+    await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxDept") }).locator(".cmb-input")).toHaveValue("Finance");
   });
 
   test("× clears the Function filter on every page, and it stays cleared", async ({ page }) => {
-    for (const hash of ["#/setup/kpis", "#/setup/bindings", "#/setup/orglinkage", "#/processes", "#/kpis"]) {
+    for (const hash of ["#/setup/kpis", "#/setup/bindings", "#/setup/orglinkage", "#/processes"]) {
       await open(page, hash);
       await setScope(page, "Finance", "Revenue Cycle");
       await clearPick(page, "#ctxFunc");
@@ -111,7 +111,7 @@ test.describe("App shell & navigation", () => {
       await expect(page.locator("#ctxFunc")).toHaveValue("");
       await expect(page.locator("#ctxDept")).toHaveValue(ID.deptFinance);
       // Leaving and coming back must not fill the first Function back in.
-      await goHash(page, hash === "#/processes" ? "#/kpis" : "#/processes");
+      await goHash(page, hash === "#/processes" ? "#/setup/bindings" : "#/processes");
       await goHash(page, hash);
       await expect(page.locator("#ctxFunc")).toHaveValue("");
     }

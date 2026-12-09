@@ -609,6 +609,10 @@ function parseSheet(ws,shared){
   return rows;
 }
 function downloadBytes(name,bytes){const b=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500);}
+// Investigation Order on driver bindings is hidden everywhere (Driver Bindings, Excel, KPI page,
+// Hierarchy, builder). Values already stored in btm_investigationorder are kept, never cleared.
+const SHOW_INV_ORDER=false;
+const DRV_XLS_HEAD=()=>['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %',...(SHOW_INV_ORDER?['Investigation Order']:[]),'Relationship'];
 /* KPI export/import — all mandatory KPI metadata, round-trippable CSV (id is the key) */
 // Record Type (cr18c_recordtype): 1 = KPI, 2 = Data. Records saved before the column existed count as KPI.
 const REC_KPI=1, REC_DATA=2;
@@ -653,8 +657,8 @@ async function exportKpis(){
   const kpiIds=new Set(all.map(recId));
   const drvAll=await L(T.driver,{});
   const drv=drvAll.filter(d=>kpiIds.has(lid(d,F.drv.kpi)));
-  const dHeader=['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %','Investigation Order','Relationship'];
-  const dRows=drv.map(d=>[recId(d),lnm(d,F.drv.kpi),lid(d,F.drv.kpi),lnm(d,F.drv.driver),lid(d,F.drv.driver),CH.impactDir[d[F.drv.dir]]||'',d[F.drv.weight]!=null?+d[F.drv.weight]:'',d[F.drv.order]!=null?+d[F.drv.order]:'',d[F.drv.desc]||'']);
+  const dHeader=DRV_XLS_HEAD();
+  const dRows=drv.map(d=>[recId(d),lnm(d,F.drv.kpi),lid(d,F.drv.kpi),lnm(d,F.drv.driver),lid(d,F.drv.driver),CH.impactDir[d[F.drv.dir]]||'',d[F.drv.weight]!=null?+d[F.drv.weight]:'',...(SHOW_INV_ORDER?[d[F.drv.order]!=null?+d[F.drv.order]:'']:[]),d[F.drv.desc]||'']);
   // reference data
   const refDept=(CACHE.dept||[]).map(r=>nameOf(T.dept,r)),refFunc=(CACHE.func||[]).map(r=>nameOf(T.func,r)),refSection=(CACHE.section||[]).map(r=>nameOf(T.section,r)),refProcess=(CACHE.process||[]).map(r=>nameOf(T.process,r)),refKpi=all.map(k=>nameOf(T.kpi,k));
   const refMap={Ref_Dept:refDept,Ref_Func:refFunc,Ref_Section:refSection,Ref_Process:refProcess};
@@ -718,7 +722,7 @@ function finishImportProgress(r){
   const er=document.getElementById('imp-errors');
   if(er&&r.errors&&r.errors.length)er.innerHTML=`<div style="margin-top:12px;max-height:140px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11.5px;color:var(--text-secondary)">${r.errors.slice(0,50).map(esc).join('<br>')}${r.errors.length>50?`<br>…and ${r.errors.length-50} more`:''}</div>`;
   const foot=document.getElementById('imp-foot');
-  if(foot)foot.innerHTML=`<span></span><button class="btn primary" onclick="closeOverlay();viewKpis()">Close</button>`;
+  if(foot)foot.innerHTML=`<span></span><button class="btn primary" onclick="closeOverlay();render()">Close</button>`;
 }
 async function importKpis(file){
   if(!file||BUSY)return;
@@ -737,7 +741,7 @@ async function importKpis(file){
   // drivers
   let dHead=[],didx={},dData=[];
   if(drvRows&&drvRows.length>1){dHead=drvRows[0].map(h=>String(h).trim());
-    ['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %','Investigation Order','Relationship'].forEach(h=>didx[h]=dHead.findIndex(x=>x.toLowerCase()===h.toLowerCase()));
+    DRV_XLS_HEAD().forEach(h=>didx[h]=dHead.findIndex(x=>x.toLowerCase()===h.toLowerCase()));
     dData=drvRows.slice(1).filter(r=>r.some(c=>String(c).trim()!==''));}
   const total=kData.length+dData.length;
   if(!total){toast('No data rows','',true);return;}
@@ -770,7 +774,7 @@ async function importKpis(file){
       let driver=g('Driver KPI id');if(!/[0-9a-f-]{36}/i.test(driver))driver=resolveRef(T.kpi,g('Driver KPI'));
       if(!target||!driver){skipped++;errors.push('Driver row '+rowNo+': KPI or Driver KPI not found');await tick();continue;}
       const p={};const dir=chVal(CH.impactDir,g('Impact'));if(dir!=null)p[F.drv.dir]=dir;
-      const w=g('Weight %');if(w!=='')p[F.drv.weight]=+w;const o=g('Investigation Order');if(o!=='')p[F.drv.order]=+o;const rel=g('Relationship');if(rel!=='')p[F.drv.desc]=rel;
+      const w=g('Weight %');if(w!=='')p[F.drv.weight]=+w;const o=SHOW_INV_ORDER?g('Investigation Order'):'';if(o!=='')p[F.drv.order]=+o;const rel=g('Relationship');if(rel!=='')p[F.drv.desc]=rel;
       const bid=g('driver id');
       try{
         if(bid&&/[0-9a-f-]{36}/i.test(bid)){await U(T.driver,bid,p);updated++;}
@@ -829,10 +833,14 @@ const UIICON={
   success:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
   warn:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 4.4 2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0Z"/></svg>'
 };
-const NAV=[
+// KPI Setup is hidden for now: no menu entry, and its addresses open the KPI Catalogue instead
+// (which has + New KPI, View / Edit, Hierarchy and Excel Export / Import). Set true to bring it back.
+const SHOW_KPI_SETUP=false;
+const NAV_ALL=[
   {group:'1 · Setup',items:[{id:'setupKpis',label:'KPI Catalogue',route:'#/setup/kpis'},{id:'setupBind',label:'Driver Bindings',route:'#/setup/bindings'},{id:'setupLinks',label:'Org Linkage',route:'#/setup/orglinkage'}]},
   {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]}
 ];
+const NAV=NAV_ALL.map(g=>({...g,items:g.items.filter(it=>SHOW_KPI_SETUP||it.id!=='kpis')}));
 /* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
    queries; required = the page opens on one Department + Function (ensureSetupScope).
    Backspace on Department returns to All departments and stays there.
@@ -1605,8 +1613,8 @@ function hierRender(){
     const e=edgeByKey.get(c.edgeKey)||{};
     const neg=e.dir!=null&&e.dir!==1;
     const sx=p.x+nodeW/2,sy=p.y+nodeH,tx=c.x+nodeW/2,ty=c.y,my=sy+vGap/2;
-    const tip=(neg?'Negative':'Positive')+' driver · investigation order '+(e.order||'—');
-    return `<g class="hier-edge-group" data-driver="${c.id}" data-target="${p.id}"><path class="${neg?'edge-neg':'edge-pos'}" d="M ${sx} ${sy} V ${my} H ${tx} V ${ty}" fill="none" stroke-width="1.6"><title>${esc(tip)}</title></path>${e.order?`<circle cx="${tx}" cy="${ty-9}" r="7.5" fill="${neg?'#ef4444':'#10b981'}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${tx}" y="${ty-6}" text-anchor="middle">${e.order}</text>`:''}</g>`;
+    const tip=(neg?'Negative':'Positive')+' driver'+(SHOW_INV_ORDER?' · investigation order '+(e.order||'—'):'');
+    return `<g class="hier-edge-group" data-driver="${c.id}" data-target="${p.id}"><path class="${neg?'edge-neg':'edge-pos'}" d="M ${sx} ${sy} V ${my} H ${tx} V ${ty}" fill="none" stroke-width="1.6"><title>${esc(tip)}</title></path>${SHOW_INV_ORDER&&e.order?`<circle cx="${tx}" cy="${ty-9}" r="7.5" fill="${neg?'#ef4444':'#10b981'}"><title>${esc(tip)}</title></circle><text class="edge-badge" x="${tx}" y="${ty-6}" text-anchor="middle">${e.order}</text>`:''}</g>`;
   }).join('');
   const loose=all.filter(k=>!linked.has(recId(k))).sort(kpiTreeCmp);
   _hierEdgesData=edges.map(e=>({driver:e.child,target:e.parent}));
@@ -1617,7 +1625,7 @@ function hierRender(){
     :`<div class="inline-note">No parent → child links yet. Drag one KPI onto another below to link them, or bind a Driver KPI from a KPI's <b>Drivers</b> tab.</div>`;
   const looseHtml=loose.length?`<div class="hier-loose"><div class="hier-loose-head">Not linked yet <em>${loose.length}</em><span>drag one onto a box above to make it that KPI's child</span></div><div class="hier-loose-grid">${loose.map(k=>boxHtml({id:recId(k),edgeKey:null,depth:0},true)).join('')}</div></div>`:'';
   _hier.head(draftBar+`<div class="hier-wrap" id="hierWrap" onmousedown="hierDragStart(event)" onclick="clearHierFocusIfBackground(event)">${rootZone}${tree}${looseHtml}</div>
-    <div class="hier-legend"><span><i style="background:#10b981"></i>Positive driver</span><span><i style="background:#ef4444"></i>Negative driver</span><span>Layer = level in the Parent → Child tree · number = investigation order</span><span>Drag a box onto another to make it a child, or onto its top edge to put it above · a KPI moves with its children</span><span>Click to focus its chain · double-click to open</span></div>`);
+    <div class="hier-legend"><span><i style="background:#10b981"></i>Positive driver</span><span><i style="background:#ef4444"></i>Negative driver</span><span>Layer = level in the Parent → Child tree${SHOW_INV_ORDER?' · number = investigation order':''}</span><span>Drag a box onto another to make it a child, or onto its top edge to put it above · a KPI moves with its children</span><span>Click to focus its chain · double-click to open</span></div>`);
   const w2=document.getElementById('hierWrap');
   if(w2&&keepScroll){w2.style.scrollBehavior='auto';w2.scrollLeft=keepScroll.l;w2.scrollTop=keepScroll.t;w2.style.scrollBehavior='';}
 }
@@ -1816,7 +1824,7 @@ async function viewKpi(id){
         <dt>Tech Owner</dt><dd>${esc(fv(k,F.kpi.tech)||'—')}</dd><dt>Data Owner</dt><dd>${esc(lnm(k,F.kpi.dataowner)||'—')}</dd>
         <dt>Region</dt><dd>${esc(fv(k,F.kpi.region)||'—')}</dd><dt>KPI Level</dt><dd>${esc(fv(k,F.kpi.level)||'—')}</dd>
         <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd><dt>Reviewed</dt><dd>${k[F.kpi.revdate]?fmtDate(k[F.kpi.revdate]):'—'}${k[F.kpi.revcomment]?(' · '+esc(k[F.kpi.revcomment])):''}</dd></dl></div>
-    <div class="surface"><h3>Driver Bindings (investigation order)</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr><th>#</th><th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr><td class="mono">${d[F.drv.order]||''}</td><td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir)||'—')}</td><td>${d[F.drv.weight]!=null?esc(d[F.drv.weight])+'%':'—'}</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
+    <div class="surface"><h3>Driver Bindings${SHOW_INV_ORDER?' (investigation order)':''}</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr>${SHOW_INV_ORDER?'<th>#</th>':''}<th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr>${SHOW_INV_ORDER?`<td class="mono">${d[F.drv.order]||''}</td>`:''}<td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir)||'—')}</td><td>${d[F.drv.weight]!=null?esc(d[F.drv.weight])+'%':'—'}</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
     <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:var(--text-faint)">→</span>'):'<span style="font-size:11px;color:var(--text-muted)">No path.</span>'}</div></div>
       <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:var(--text-muted)">None.</span>'}</div></div>
     ${SHOW_THRESHOLDS?`<div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op)||'')} ${r[F.rul.val]!=null?esc(r[F.rul.val]):''}${r[F.rul.dur]?' · '+esc(r[F.rul.dur]):''}</td><td>${esc(fv(r,F.rul.action)||'—')}</td><td>${esc(lnm(r,F.rul.owner)||'—')}</td><td>${r[F.rul.due]!=null?esc(r[F.rul.due])+'d':'—'}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`:''}`;
@@ -1979,8 +1987,8 @@ function kpiBuilder(){
     <div class="field"><span>Escalation Owner — I</span><select id="k_eowner"><option value="">—</option>${refOpts(T.role,d.__eowner||'')}</select></div>
     <div class="field"><span>Data Owner</span><select id="k_dataowner"><option value="">—</option>${refOpts(T.role,d.__dataowner||'')}</select></div></div>
     <div class="inline-note">RACI role assignments are optional here and can be completed during BI review.</div>`;
-  else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight','Order'],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),x.order]),
-      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px"><input id="dr_order" type="number" placeholder="Order" style="max-width:80px"><input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
+  else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight',...(SHOW_INV_ORDER?['Order']:[])],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),...(SHOW_INV_ORDER?[x.order]:[])]),
+      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px">${SHOW_INV_ORDER?'<input id="dr_order" type="number" placeholder="Order" style="max-width:80px">':''}<input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
   else f=relatedSection('cross','Cross-Function Contributors',['Role','Function','Contribution'],d.__cross.map(x=>[x.roleName||refName(T.role,x.role),x.funcName||refName(T.func,x.func),x.type||'—']),
       `<select id="cf_role"><option value="">Role…</option>${refOpts(T.role,'')}</select><select id="cf_func"><option value="">Contributing function…</option>${refOpts(T.func,'')}</select><input id="cf_type" placeholder="How they contribute" style="max-width:180px"><button class="btn sm primary" onclick="addCross()">Add</button>`);
   drawer(id?('Edit KPI \u2014 '+(g(PRIMARY[T.kpi],'')||'')):'New KPI','Department & Function inherited from the context bar. Add related records on any tab — no need to save first.',
@@ -2005,10 +2013,10 @@ function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Proces
   if(APP._kdraft.__paths.some(x=>+x.seq===+seq)){toast('Sequence already used','Another path on this KPI already uses this sequence',true);return;}
   APP._kdraft.__paths.push({type:+gv('pa_type'),process:proc,processName:refName(T.process,proc),seq:+seq});rebuildKpi();}
 function addRule(){collectKpi();const name=gv('ru_name').trim();if(!name){toast('Rule name required','',true);return;}if(!gv('ru_val')){toast('Threshold value required','',true);return;}if(!gv('ru_dur').trim()){toast('Duration required','',true);return;}if(!gv('ru_due')){toast('Due days required','',true);return;}APP._kdraft.__rules.push({name,op:+gv('ru_op'),val:+gv('ru_val'),dur:gv('ru_dur'),action:+gv('ru_action'),owner:gv('ru_owner'),due:+gv('ru_due'),appr:document.getElementById('ru_appr').checked});rebuildKpi();}
-function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(!gv('dr_weight')){toast('Weight required','',true);return;}if(!gv('dr_order')){toast('Investigation order required','',true);return;}
-  const ord=+gv('dr_order');
+function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(!gv('dr_weight')){toast('Weight required','',true);return;}if(SHOW_INV_ORDER&&!gv('dr_order')){toast('Investigation order required','',true);return;}
+  const ord=SHOW_INV_ORDER?+gv('dr_order'):undefined;
   if(APP._kdraft.__drivers.some(x=>x.driver===dk)){toast('Driver already added','This KPI is already bound as a driver',true);return;}
-  if(APP._kdraft.__drivers.some(x=>+x.order===ord)){toast('Order already used','Another driver on this KPI already uses this investigation order',true);return;}
+  if(SHOW_INV_ORDER&&APP._kdraft.__drivers.some(x=>+x.order===ord)){toast('Order already used','Another driver on this KPI already uses this investigation order',true);return;}
   APP._kdraft.__drivers.push({driver:dk,driverName:refName(T.kpi,dk),dir:+gv('dr_dir'),weight:+gv('dr_weight'),order:ord,desc:gv('dr_desc')});rebuildKpi();}
 function addCross(){collectKpi();const fn=gv('cf_func');if(!fn){toast('Contributing function required','',true);return;}APP._kdraft.__cross.push({role:gv('cf_role'),roleName:refName(T.role,gv('cf_role')),func:fn,funcName:refName(T.func,fn),type:gv('cf_type')});rebuildKpi();}
 
@@ -2064,7 +2072,7 @@ async function saveKpi(){
     // create the staged related records (skip those already saved)
     for(const p of d.__paths) if(!p.__id){const r={};r[F.path.type]=p.type;r[F.path.seq]=p.seq;Object.assign(r,B(T.path,F.path.kpi,T.kpi,kid),B(T.path,F.path.process,T.process,p.process));await C(T.path,r);}
     // Data records take no driver bindings: bindings staged before switching to Data are not created.
-    if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
+    if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;if(x.order!=null)r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
     for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await C(T.crossfn,r);}
     for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
     // delete related records the user removed from the form
@@ -2074,7 +2082,7 @@ async function saveKpi(){
     APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
     toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
     if(delFailed)toast('Some removals failed',delFailed+' related record(s) could not be deleted — open the KPI and remove them again',true);
-    if(location.hash==='#/setup/kpis'||location.hash==='#/setup/kpis/hierarchy')render(); else if(id)viewKpi(id); else viewKpis();
+    if(location.hash==='#/setup/kpis'||location.hash==='#/setup/kpis/hierarchy'||!SHOW_KPI_SETUP)render(); else if(id)viewKpi(id); else viewKpis();
   }catch(e){toast('Save failed',(e&&e.message),true);}
 }
 
@@ -2161,7 +2169,8 @@ function setupKpiRows(){
 // The KPI Setup builder is also reached from here: + New KPI opens it for a new KPI, and each row's
 // View / Edit open the KPI's page or the builder in edit mode. KPI Setup itself is unchanged.
 const KCAT_TOGGLE=hier=>`<div class="view-toggle"><button class="${hier?'':'active'}" onclick="go('#/setup/kpis')">List</button><button class="${hier?'active':''}" onclick="go('#/setup/kpis/hierarchy')">Hierarchy</button></div>`;
-const KCAT_ACTIONS=`<button class="btn primary" onclick="newKpi()">+ New KPI</button><button class="btn" onclick="orgKpiModal()">Org KPI</button>`;
+const KCAT_ACTIONS=`<button class="btn primary" onclick="newKpi()">+ New KPI</button><button class="btn" onclick="orgKpiModal()">Org KPI</button>`+
+  `<button class="btn" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
 async function viewSetupKpis(){
   APP._kcEdit='';   // every visit opens in View mode
   await loadRefsIfNeeded();
@@ -2401,11 +2410,11 @@ function setupBindingsHtml(){
       <td><select onchange="setupBindSet('${id}','driver',this.value)">${opt(lid(b,F.drv.driver))}</select></td>
       <td><select onchange="setupBindSet('${id}','dir',this.value)">${dirOpts(b[F.drv.dir])}</select></td>
       <td><input type="number" value="${b[F.drv.weight]!=null?b[F.drv.weight]:''}" style="max-width:80px" onchange="setupBindSet('${id}','weight',this.value)"></td>
-      <td><input type="number" value="${b[F.drv.order]!=null?b[F.drv.order]:''}" style="max-width:80px" onchange="setupBindSet('${id}','order',this.value)"></td>
+      ${SHOW_INV_ORDER?`<td><input type="number" value="${b[F.drv.order]!=null?b[F.drv.order]:''}" style="max-width:80px" onchange="setupBindSet('${id}','order',this.value)"></td>`:''}
       <td style="text-align:right"><button class="lnk-del" onclick="setupBindDel('${id}')">remove</button></td>
     </tr>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th></th><th>Driver / Affects</th><th>Impact</th><th>Weight %</th><th>Order</th><th></th></tr></thead><tbody>${trs||'<tr><td colspan="7" style="padding:14px;color:var(--text-muted)">No bindings yet in this Department + Function.</td></tr>'}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th></th><th>Driver / Affects</th><th>Impact</th><th>Weight %</th>${SHOW_INV_ORDER?'<th>Order</th>':''}<th></th></tr></thead><tbody>${trs||'<tr><td colspan="${SHOW_INV_ORDER?7:6}"style="padding:14px;color:var(--text-muted)">No bindings yet in this Department + Function.</td></tr>'}</tbody></table></div>`;
 }
 /* "+ Add Binding" opens a popup instead of an always-visible inline form */
 function setupBindAddModal(){
@@ -2906,9 +2915,10 @@ const ROUTES=[
   [/^#\/setup\/orglinkage$/,()=>{shellFor('setupLinks');viewSetupOrgLinkage();}],
   [/^#\/processes\/(.+)$/,m=>{shellFor('processes');viewProcess(m[1]);}],
   [/^#\/processes$/,()=>{shellFor('processes');viewProcesses();}],
-  [/^#\/kpis\/hierarchy$/,()=>{APP._kview='hierarchy';shellFor('kpis');viewKpis();}],
-  [/^#\/kpis\/(.+)$/,m=>{shellFor('kpis');viewKpi(m[1]);}],
-  [/^#\/kpis$/,()=>{shellFor('kpis');viewKpis();}]
+  // While KPI Setup is hidden (SHOW_KPI_SETUP), its addresses open the same view in the KPI Catalogue.
+  [/^#\/kpis\/hierarchy$/,()=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis/hierarchy');APP._kview='hierarchy';shellFor('kpis');viewKpis();}],
+  [/^#\/kpis\/(.+)$/,m=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis/'+m[1]);shellFor('kpis');viewKpi(m[1]);}],
+  [/^#\/kpis$/,()=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis');shellFor('kpis');viewKpis();}]
 ];
 let _activeNav='';
 let _forceShell=false;

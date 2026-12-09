@@ -3,7 +3,24 @@ import type { Page } from "@playwright/test";
 
 const step = (page: Page, name: string) => overlay(page).locator(".steps button", { hasText: name }).click();
 
-test.describe("Foundation — KPI Setup list", () => {
+test.describe("KPI Setup is hidden for now (SHOW_KPI_SETUP = false)", () => {
+  test("no menu entry; its addresses open the KPI Catalogue, which has the Excel buttons", async ({ page }) => {
+    await open(page, "#/kpis");
+    await expect(page).toHaveURL(/#\/setup\/kpis$/);
+    await expect(page.locator(".page-head h1")).toHaveText("KPI Catalogue");
+    await expect(page.locator(".side-item", { hasText: "KPI Setup" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "⤓ Export" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "⤒ Import" })).toBeVisible();
+    await goHash(page, "#/kpis/hierarchy");
+    await expect(page).toHaveURL(/#\/setup\/kpis\/hierarchy$/);
+    await goHash(page, "#/kpis/" + ID.kpiCollection);
+    await expect(page).toHaveURL(new RegExp("#/setup/kpis/" + ID.kpiCollection + "$"));
+    await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
+  });
+});
+
+// The KPI Setup page itself is hidden; these run again when SHOW_KPI_SETUP is set back to true.
+test.describe.skip("Foundation — KPI Setup list", () => {
   test.beforeEach(async ({ page }) => {
     await open(page, "#/kpis");
   });
@@ -180,7 +197,8 @@ test.describe("Foundation — KPI builder", () => {
     expect(driverOpts).not.toContain("Average Wait Time");
     await pick(page, "#dr_kpi", "Claims Submitted");
     await page.locator("#dr_weight").fill("70");
-    await page.locator("#dr_order").fill("1");
+    // Investigation Order is hidden (SHOW_INV_ORDER = false): no field, not required.
+    await expect(page.locator("#dr_order")).toHaveCount(0);
     await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
     await expect(overlay(page).locator(".rel-block tbody tr")).toContainText("Claims Submitted");
 
@@ -194,7 +212,8 @@ test.describe("Foundation — KPI builder", () => {
     const kid = String(kpi?.strategy_kpisid);
     const drv = (await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid);
     expect(drv).toHaveLength(1);
-    expect(drv[0]).toMatchObject({ _btm_driverkpi_value: ID.kpiClaims, btm_driverweight: 70, btm_investigationorder: 1 });
+    expect(drv[0]).toMatchObject({ _btm_driverkpi_value: ID.kpiClaims, btm_driverweight: 70 });
+    expect(drv[0].btm_investigationorder ?? null).toBeNull();
     // No threshold is defaulted in and no decision rules are created.
     expect(kpi?.btm_thresholdseverity ?? null).toBeNull();
     expect((await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === kid)).toHaveLength(0);
@@ -303,11 +322,9 @@ test.describe("Foundation — KPI builder", () => {
     await expect(overlay(page).locator(".inline-note", { hasText: "No processes in" })).toHaveCount(0);
   });
 
-  test("Back from a KPI returns to the list", async ({ page }) => {
+  test("Back from a KPI returns to the KPI Catalogue", async ({ page }) => {
     await open(page, "#/kpis/" + ID.kpiCollection);
-    await page.getByRole("button", { name: "← Back to KPI Setup" }).click();
-    await expect(page).toHaveURL(/#\/kpis$/);
-    await goHash(page, "#/kpis/hierarchy");
-    await expect(page.locator(".page-head h1")).toHaveText("KPI Hierarchy");
+    await page.getByRole("button", { name: "← Back to KPI Catalogue" }).click();
+    await expect(page).toHaveURL(/#\/setup\/kpis$/);
   });
 });
