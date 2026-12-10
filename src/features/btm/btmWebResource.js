@@ -237,8 +237,7 @@ async function loadRefs(){
 const deptNameOf=id=>{const d=(CACHE.dept||[]).find(x=>recId(x)===id);return d?nameOf(T.dept,d):'';};
 /* List datasets are fetched once per context and reused; typing filters them in memory (no refetch).
    Each scope is kept, so clearing a filter paints the list already downloaded instead of asking Dataverse again. */
-let _kpiCache={key:null,rows:null,gen:0};
-let _procCache={key:null,proc:null,pcrs:null,gen:0};
+let _procCache={key:null,proc:null,gen:0};
 let _entCache={rows:null,use:null};
 let _wfCache={rows:null,use:null};
 let _kcatCache={key:null,rows:null,gen:0};
@@ -262,7 +261,7 @@ function memoForget(store){
   if(store&&store.memo) store.memo.clear();
   if(store) store.key=null;
 }
-function bustListCaches(){memoForget(_kpiCache);memoForget(_procCache);memoForget(_kcatCache);memoForget(_bindCache);_entCache.rows=null;_wfCache.rows=null;}
+function bustListCaches(){ memoForget(_procCache);memoForget(_kcatCache);memoForget(_bindCache);_entCache.rows=null;_wfCache.rows=null;}
 const refName=(entity,id)=>{const r=(CACHE[cacheKey(entity)]||[]).find(x=>recId(x)===id);return r?nameOf(entity,r):'';};
 /* Process pickers: filter by dept/func, label with Main/Sub */
 const procSeqOf=p=>{const s=p[F.proc.seq];return (s==null||s==='')?9999:+s;};
@@ -481,7 +480,7 @@ function cacheKey(entity){return entity===T.dept?'dept':entity===T.func?'func':e
    APP STATE + UI helpers
    ============================================================================ */
 const APP={ ctx:{dept:'',func:''}, user:'', userId:'', userMail:'', _suRegion:'', _suBu:'', _navOpen:true };
-// Tab buttons call APP._ptab / APP._kview / APP._proctab from inline onclick.
+// Tab buttons call APP._ptab from inline onclick.
 // Those handlers only see window, not this function's locals.
 window.APP=APP;
 const $=s=>document.querySelector(s);
@@ -648,9 +647,7 @@ const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['K
 const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Threshold Severity':{ch:'Threshold Severity'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
 async function exportKpis(){
   const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
-  let all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
-  const q=(APP._ksearch||'').trim().toLowerCase();
-  if(q)all=all.filter(k=>matchesQuery(q,nameOf(T.kpi,k),k[F.kpi.code]));
+  const all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
   if(!all.length){toast('Nothing to export','No KPIs in the current filter',true);return;}
   const kcols=KCOLS(),kHeader=kcols.map(c=>c.h),kRows=all.map(k=>kcols.map(c=>c.exp(k)));
   // driver bindings whose target KPI is in the exported set
@@ -833,14 +830,10 @@ const UIICON={
   success:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
   warn:'<svg class="ui-icon" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 4.4 2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0Z"/></svg>'
 };
-// KPI Setup is hidden for now: no menu entry, and its addresses open the KPI Catalogue instead
-// (which has + New KPI, View / Edit, Hierarchy and Excel Export / Import). Set true to bring it back.
-const SHOW_KPI_SETUP=false;
-const NAV_ALL=[
+const NAV=[
   {group:'1 · Setup',items:[{id:'setupKpis',label:'KPI Catalogue',route:'#/setup/kpis'},{id:'setupBind',label:'Driver Bindings',route:'#/setup/bindings'},{id:'setupLinks',label:'Org Linkage',route:'#/setup/orglinkage'}]},
-  {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'},{id:'kpis',label:'KPI Setup',route:'#/kpis'}]}
+  {group:'Foundation',items:[{id:'processes',label:'Processes',route:'#/processes'}]}
 ];
-const NAV=NAV_ALL.map(g=>({...g,items:g.items.filter(it=>SHOW_KPI_SETUP||it.id!=='kpis')}));
 /* Which top-bar filters each page applies. orgScope = Region + Business Unit are used by the page's
    queries; required = the page opens on one Department + Function (ensureSetupScope).
    Backspace on Department returns to All departments and stays there.
@@ -853,8 +846,7 @@ const PAGE_SCOPE={
   setupKpis:{orgScope:true,required:true},
   setupBind:{orgScope:false,required:true},
   setupLinks:{orgScope:true,required:true},
-  processes:{orgScope:false,required:false},
-  kpis:{orgScope:false,required:false}
+  processes:{orgScope:false,required:false}
 };
 const _pageScopes={};
 function blankScope(){return {dept:'',func:'',region:'',bu:'',pinned:false};}
@@ -985,24 +977,17 @@ async function viewProcesses(){
   if(!memoRecall(_procCache,key)){
     loading();
     const filter=ctxFilter();
-    const [proc,pcrs]=await Promise.all([
-      L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.parent}_value,_${F.proc.dept}_value,_${F.proc.func}_value,${F.proc.sector},${F.proc.status},${F.proc.seq},${F.proc.cova},${F.proc.covw},${F.proc.covre},${F.proc.covpo},${F.proc.covk}`,filter:filter||undefined,orderby:PRIMARY[T.process]}),
-      L(T.pcr,{filter:`${F.pcr.status} eq 1`})
-    ]);
+    const proc=await L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.parent}_value,_${F.proc.dept}_value,_${F.proc.func}_value,${F.proc.sector},${F.proc.status},${F.proc.seq},${F.proc.cova},${F.proc.covw},${F.proc.covre},${F.proc.covpo},${F.proc.covk}`,filter:filter||undefined,orderby:PRIMARY[T.process]});
     if(_procCache.gen!==gen)return;
-    _procCache.proc=proc;_procCache.pcrs=pcrs;memoRemember(_procCache,key);
+    _procCache.proc=proc;memoRemember(_procCache,key);
   }
   if(_procCache.gen!==gen)return;
   const allProc=_procCache.proc||[];
-  const pendingIds=new Set((_procCache.pcrs||[]).map(c=>lid(c,F.pcr.process)));
-  const ptab=APP._proctab||'all';
-  const tabs=`<div class="tabs" style="margin-top:0"><button class="${ptab==='all'?'active':''}" onclick="APP._proctab='all';viewProcesses()">All Processes</button>
-    <button class="${ptab==='pending'?'active':''}" onclick="APP._proctab='pending';viewProcesses()">Pending Change Requests${pendingIds.size?` (${pendingIds.size})`:''}</button></div>`;
   const search=`<div class="filterbar">${searchField('procSearch',APP._psearch,'Search process by name or code…','procSearch')}<span style="font-size:11.5px;color:var(--text-muted)">Steps follow Sequence order · use ▸ to expand sub-processes · Department &amp; Function filter from the context bar</span></div>`;
-  $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button>`)+search+tabs+`<div id="proc-body">${procTableHtml(allProc,pendingIds,ptab,(APP._psearch||'').trim().toLowerCase())}</div>`;
+  $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button>`)+search+`<div id="proc-body">${procTableHtml(allProc,(APP._psearch||'').trim().toLowerCase())}</div>`;
 }
-function procTableHtml(allProc,pendingIds,ptab,q){
-  let list=ptab==='pending'?allProc.filter(p=>pendingIds.has(recId(p))):allProc;
+function procTableHtml(allProc,q){
+  let list=allProc;
   if(q)list=list.filter(p=>matchesQuery(q,nameOf(T.process,p),p[F.proc.code]));
   const isSub=p=>p[F.proc.cls]===620930001||fv(p,F.proc.cls)==='Sub Process';
   const seqOf=p=>{const s=p[F.proc.seq];return (s===undefined||s===null||s==='')?9999:+s;};
@@ -1010,13 +995,12 @@ function procTableHtml(allProc,pendingIds,ptab,q){
   const mains=list.filter(p=>!isSub(p)).sort(bySeq);
   const subsOf=id=>list.filter(p=>isSub(p)&&lid(p,F.proc.parent)===id).sort(bySeq);
   const cov=p=>[F.proc.cova,F.proc.covw,F.proc.covre,F.proc.covpo,F.proc.covk].map(k=>`<div class="${p[k]?'covered':'missing'}">${p[k]?'✓':'!'}</div>`).join('');
-  const pcrBadge=p=>pendingIds.has(recId(p))?' <span class="badge amber" style="margin-left:6px"><i></i>Change pending</span>':'';
   const stepCircle=(label,sub)=>`<span style="display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:${sub?'var(--bg-tertiary)':'var(--primary)'};color:${sub?'var(--primary-dark)':'#fff'};font:700 11px var(--font-mono);margin-right:9px;vertical-align:middle">${label}</span>`;
   const row=(p,stepLabel,sub)=>{const id=recId(p);const subs=subsOf(id);const open=APP._open&&APP._open[id];
     const ctrl=sub?'<span class="expander" style="visibility:hidden">·</span>'
       :(subs.length?`<button class="expander" title="${open?'Hide':'Show'} ${subs.length} sub-process(es)" onclick="event.stopPropagation();toggleSub('${id}')">${open?'▾':'▸'}</button>`:'<span class="expander" style="visibility:hidden">·</span>');
     return `<tr class="${sub?'sub-row':''}" onclick="go('#/processes/${id}')">
-      <td>${ctrl}${stepCircle(stepLabel,sub)}<strong style="display:inline-block;vertical-align:middle">${esc(nameOf(T.process,p))}</strong>${pcrBadge(p)}<small style="margin-left:35px">${esc(p[F.proc.code]||'')} · ${esc(lnm(p,F.proc.dept))} / ${esc(lnm(p,F.proc.func))}</small></td>
+      <td>${ctrl}${stepCircle(stepLabel,sub)}<strong style="display:inline-block;vertical-align:middle">${esc(nameOf(T.process,p))}</strong><small style="margin-left:35px">${esc(p[F.proc.code]||'')} · ${esc(lnm(p,F.proc.dept))} / ${esc(lnm(p,F.proc.func))}</small></td>
       <td><span class="badge grey">${sub?'Sub':'Main'}</span></td><td>${esc(fv(p,F.proc.sector)||'—')}</td>
       <td>${statusBadge(fv(p,F.proc.status))}</td><td><div class="coverage-marks">${cov(p)}</div></td></tr>`;};
   const funcKeyOf=p=>lid(p,F.proc.func)||'__none';
@@ -1028,11 +1012,10 @@ function procTableHtml(allProc,pendingIds,ptab,q){
     rows+=`<tr class="func-group"><td colspan="5">${esc(grp.name)}<span class="fg-count">${grp.items.length} main</span></td></tr>`;
     grp.items.forEach((p,i)=>{const n=i+1;rows+=row(p,String(n),false);if(APP._open&&APP._open[recId(p)])subsOf(recId(p)).forEach((sp,j)=>rows+=row(sp,n+'.'+(j+1),true));});
   });
-  if(ptab==='pending')list.filter(isSub).forEach((sp,j)=>{if(!mains.some(mm=>recId(mm)===lid(sp,F.proc.parent)))rows+=row(sp,'–',true);});
-  return list.length?`<div class="table-wrap"><table><thead><tr><th>Step / Process</th><th>Class</th><th>Sector</th><th>Status</th><th>Coverage (A·W·RE·Po·K)</th></tr></thead><tbody>${rows}</tbody></table><div class="table-foot">${ptab==='pending'?`${list.length} process(es) with a pending change request`:`${mains.length} main · ${list.length-mains.length} sub-process(es)`}</div></div>`
-    :`<div class="empty">▦<strong>${q?'No match':(ptab==='pending'?'No pending change requests':'No processes found')}</strong><span>${q?'Try a different search.':(ptab==='pending'?'Processes with a Draft change request appear here.':'Adjust the context bar, or create a process.')}</span></div>`;
+  return list.length?`<div class="table-wrap"><table><thead><tr><th>Step / Process</th><th>Class</th><th>Sector</th><th>Status</th><th>Coverage (A·W·RE·Po·K)</th></tr></thead><tbody>${rows}</tbody></table><div class="table-foot">${mains.length} main · ${list.length-mains.length} sub-process(es)</div></div>`
+    :`<div class="empty">▦<strong>${q?'No match':'No processes found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a process.'}</span></div>`;
 }
-function procRender(){const el=document.getElementById('proc-body');if(!el)return;const pendingIds=new Set((_procCache.pcrs||[]).map(c=>lid(c,F.pcr.process)));el.innerHTML=procTableHtml(_procCache.proc||[],pendingIds,APP._proctab||'all',(APP._psearch||'').trim().toLowerCase());}
+function procRender(){const el=document.getElementById('proc-body');if(!el)return;el.innerHTML=procTableHtml(_procCache.proc||[],(APP._psearch||'').trim().toLowerCase());}
 function procSearch(v){APP._psearch=v;procRender();}
 function toggleSub(id){APP._open=APP._open||{};APP._open[id]=!APP._open[id];procRender();}
 
@@ -1152,10 +1135,10 @@ async function viewProcess(id){
       (rels.length?`<div class="table-wrap"><table><thead><tr><th>Entity</th><th>Note</th><th>Status</th><th></th></tr></thead><tbody>`+
       rels.map(r=>{const rid=recId(r);return `<tr><td><strong>${esc(lnm(r,F.rel.entity)||'—')}</strong><small>${esc(r[PRIMARY[T.related]]||'')}</small></td><td>${esc(r[F.rel.desc]||'—')}</td><td>${statusBadge(fv(r,F.rel.status))}</td><td style="text-align:right"><button class="btn danger sm" onclick="delRelatedEntity('${id}','${rid}')">Remove</button></td></tr>`;}).join('')+`</tbody></table></div>`:`<div class="empty">No related entities yet. Click <b>+ Add Related Entity</b> to attach one from the dictionary.</div>`);
   } else if(tab==='KPIs'){
-    panel=kpis.length?`<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Layer</th><th>Status</th></tr></thead><tbody>`+kpis.map(k=>`<tr onclick="go('#/kpis/${recId(k)}')"><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(fv(k,F.kpi.layer)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status))}</td></tr>`).join('')+`</tbody></table></div>`:`<div class="empty">No KPI measures this process yet.</div>`;
+    panel=kpis.length?`<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Layer</th><th>Status</th></tr></thead><tbody>`+kpis.map(k=>`<tr onclick="go('#/setup/kpis/${recId(k)}')"><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(fv(k,F.kpi.layer)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status))}</td></tr>`).join('')+`</tbody></table></div>`:`<div class="empty">No KPI measures this process yet.</div>`;
   } else if(tab==='Change Requests'){
     panel=`<div class="section-toolbar"><h2>Change Requests (${crs.length})</h2><button class="btn primary sm" onclick="pcrDrawer('${id}')">+ New Change Request</button></div>`+
-      `<div class="inline-note">Raise a change request to record the reason a process needs to change. Created By &amp; Created On are captured automatically by Dataverse. A process with a Draft request appears in the Pending Change Requests tab.</div>`+
+      `<div class="inline-note">Raise a change request to record the reason a process needs to change. Created By &amp; Created On are captured automatically by Dataverse.</div>`+
       (crs.length?`<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Request</th><th>Reason for Change</th><th>Created By</th><th>Created On</th><th>Status</th><th></th></tr></thead><tbody>`+
       crs.map(c=>{const cid=recId(c);return `<tr><td class="mono">${esc(c[PRIMARY[T.pcr]]||'')}</td><td style="max-width:320px"><span style="white-space:normal">${esc(c[F.pcr.need])}</span>${c[F.pcr.comment]?`<small style="display:block;color:var(--danger);margin-top:3px">Decision: ${esc(c[F.pcr.comment])}</small>`:''}</td><td>${esc(lnm(c,'createdby')||'—')}</td><td>${fmtDate(c.createdon)}</td><td>${statusBadge(fv(c,F.pcr.status))}</td>
         <td>${c[F.pcr.status]===1?`<div style="display:flex;gap:5px"><button class="btn sm" onclick="event.stopPropagation();pcrDecision('${id}','${cid}',true)">Approve</button><button class="btn danger sm" onclick="event.stopPropagation();pcrDecision('${id}','${cid}',false)">Reject</button></div>`:''}</td></tr>`;}).join('')+
@@ -1340,7 +1323,7 @@ function pcrDrawer(pid){drawer('New Change Request','Records the reason a proces
    <div class="form-grid"><div class="field wide"><span>Reason for Change <b>*</b></span><textarea id="pcr_need" placeholder="Why does this process need to change?"></textarea></div>
    <div class="field"><span>Status</span><select id="pcr_status">${selOpts(CH.pcrStatus,1)}</select></div>
    <div class="field"><span>Created By</span><input value="${esc(APP.user)}" disabled></div></div>
-   <div class="inline-note">Saving as Draft flags this process under "Pending Change Requests" until it is Approved or Rejected.</div>
+   <div class="inline-note">A Draft request stays on the process's Change Requests tab until it is Approved or Rejected.</div>
    <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" onclick="once(this,savePcr,'${pid}')">Create Change Request</button></div></div>`);}
 async function savePcr(pid){const need=document.getElementById('pcr_need').value.trim();if(!need){toast('Reason required','A change request must state the reason',true);return;}
   const data={};data[F.pcr.need]=need;data[F.pcr.status]=+document.getElementById('pcr_status').value;Object.assign(data,B(T.pcr,F.pcr.process,T.process,pid));
@@ -1352,67 +1335,7 @@ async function doPcrReject(pid,cid){const c=document.getElementById('pcr_rej').v
 /* ============================================================================
    KPI SETUP
    ============================================================================ */
-// The BI Review tab on KPI Setup is hidden. The BI review itself still runs from each KPI's page (Submit / Open BI Review).
-const SHOW_BI_TAB=false;
-const biTab=(active,label)=>SHOW_BI_TAB?`<button class="${active?'active':''}" onclick="setKview('review')">${label||'BI Review'}</button>`:'';
-/* The #/kpis/hierarchy route forces the Hierarchy view on every render, so leaving it must change the hash. */
-function setKview(v){
-  APP._kview=v;
-  if(location.hash==='#/kpis/hierarchy'&&v!=='hierarchy')go('#/kpis');
-  else render();
-}
-async function viewKpis(){
-  if(APP._kview==='hierarchy')return viewKpiHierarchy();
-  const review=SHOW_BI_TAB&&APP._kview==='review';
-  if(!review && !APP.ctx.dept){
-    const toggle=`<div class="view-toggle"><button class="active" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button>${biTab(false)}</div>`;
-    const body=`<div class="kpi-toolbar">${toggle}<span style="font-size:11.5px;color:var(--text-muted)">Select a Department in the context bar to load its KPIs</span></div><div class="empty">▦<strong>Select a Department</strong><span>Set a Department in the context bar above to load and browse its KPI list.</span></div>`;
-    $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
-    return;
-  }
-  const key=(APP.ctx.dept||'')+'|'+(APP.ctx.func||'');
-  const gen=++_kpiCache.gen;
-  if(!memoRecall(_kpiCache,key)){
-    loading();
-    const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
-    const [rows,drv]=await Promise.all([
-      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.pol},${F.kpi.status},_${F.kpi.process}_value,_${F.kpi.func}_value,${F.kpi.src},${F.kpi.dsfact},${F.kpi.ref},${F.kpi.mfreq},${F.kpi.tech},${F.kpi.region},${F.kpi.level}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
-      L(T.driver,{})
-    ]);
-    if(_kpiCache.gen!==gen)return;
-    _kpiCache.rows=rows;_kpiCache.drv=drv;memoRemember(_kpiCache,key);
-  }
-  if(_kpiCache.gen!==gen)return;
-  const all=_kpiCache.rows||[];
-  const cnt=v=>all.filter(k=>k[F.kpi.status]===v).length;
-  const need=biReviewSet(all); const nc=need.length; const npct=all.length?Math.round(nc/all.length*100):0;
-  const toggle=`<div class="view-toggle"><button class="${review?'':'active'}" onclick="setKview('list')">List</button><button onclick="setKview('hierarchy')">Hierarchy</button>${biTab(review,'BI Review'+(nc?` (${nc})`:''))}</div>`;
-  const summary=`<div class="kpi-summary"><div><span>Total</span><strong>${all.length}</strong></div><div><span>Active</span><strong>${cnt(3)}</strong></div><div><span>Needs BI Review</span><strong>${nc} <em style="font-style:normal;font-size:12px;color:var(--warning)">(${npct}%)</em></strong></div><div><span>Draft</span><strong>${cnt(1)}</strong></div></div>`;
-  const io=review?'':`<button class="btn sm" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn sm" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
-  const body=summary+`<div class="kpi-toolbar">${searchField('kpiSearch',APP._ksearch,'Search KPI by name or code…','kpiSearch')}${toggle}${io}<span style="font-size:11.5px;color:var(--text-muted)">Filtered by Department &amp; Function from the context bar</span></div><div id="kpi-body">${kpiTableHtml(all,(APP._ksearch||'').trim().toLowerCase(),review)}</div>`;
-  $('#view').innerHTML=pageHead('Foundation · KPI Dictionary','KPI Setup','The governed KPI dictionary every downstream module reads from. Set Department + Function in the context bar to scope and pre-fill.',`<button class="btn primary" onclick="newKpi()">+ New KPI</button>`)+body;
-}
-/* BI-review data set: the BI-owned fields every KPI needs before activation */
-const BI_FIELDS=[[F.kpi.src,'Source'],[F.kpi.dsfact,'Data Source'],[F.kpi.ref,'Refresh'],[F.kpi.mfreq,'Meas. Freq'],[F.kpi.tech,'Tech'],[F.kpi.region,'Region'],[F.kpi.level,'KPI Level']];
-const biMissing=k=>BI_FIELDS.filter(([f])=>k[f]==null||k[f]==='').map(([,n])=>n);
-/* "Needs BI review" = already Pending (2), or missing any BI data — excluding Retired (5) */
-const needsBiReview=k=>k[F.kpi.status]!==5 && (k[F.kpi.status]===2 || biMissing(k).length>0);
-const biReviewSet=all=>all.filter(needsBiReview);
-function kpiTableHtml(all,q,review){
-  const base=review?biReviewSet(all):all;
-  const list=q?base.filter(k=>matchesQuery(q,nameOf(T.kpi,k),k[F.kpi.code])):base;
-  if(review){
-    const nc=base.length, npct=all.length?Math.round(nc/all.length*100):0;
-    const toMark=all.filter(k=>biMissing(k).length>0 && (k[F.kpi.status]===1||k[F.kpi.status]===4));
-    const markBtn=toMark.length?`<button class="btn sm primary" style="margin-left:auto" onclick="markAllPendingBi()">Mark ${toMark.length} missing as Pending BI Review</button>`:'';
-    return list.length?`<div class="inline-note" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px"><span><b>${nc}</b> of ${all.length} KPIs (<b>${npct}%</b>) need BI review — missing BI data or already pending. Complete the BI-owned fields and approve, or reject with a comment.</span>${markBtn}</div>
-      <div class="table-wrap"><table><thead><tr><th>KPI</th><th>Function</th><th>Status</th><th>Missing BI fields</th><th></th></tr></thead><tbody>`+
-      list.map(k=>{const id=recId(k);const m=biMissing(k);return `<tr><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(lnm(k,F.kpi.func)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status)||CH.kpiStatus[k[F.kpi.status]]||'—')}</td><td>${m.length?m.map(x=>`<span class="badge amber" style="margin:1px"><i></i>${x}</span>`).join(' '):'<span class="badge teal"><i></i>complete</span>'}</td><td style="text-align:right"><button class="btn primary sm" onclick="event.stopPropagation();biReview('${id}')">Review</button></td></tr>`;}).join('')+
-      `</tbody></table></div>`:`<div class="empty">${q?'▦':'✓'}<strong>${q?'No match':'Nothing needs BI review'}</strong><span>${q?'Try a different search.':'Every in-scope KPI has its BI data and none are pending.'}</span></div>`;
-  }
-  const toolbar=`<div class="kpitree-toolbar"><span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · click a row to open, use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="expandAllKpiTree()">Expand all</button><button class="btn sm" onclick="collapseAllKpiTree()">Collapse all</button></div></div>`;
-  return toolbar+kpiTreeHtml(list,q);
-}
+/* The KPI Setup page was removed; the KPI Catalogue (1 · Setup) is the only KPI list. Old #/kpis links redirect there. */
 /* KPI Type sort order for the list-tree, taken from Process.html's KPI Hierarchy tab (Outcome → Output → Sub Outcome → Sub Output → Process → Sub Process → Input) */
 const KPI_TREE_TYPE_ORDER={620930000:0,620930001:1,620930002:2,620930003:3,620930004:4,620930005:5,620930006:6};
 const kpiTreeTypeClass=t=>{const l=(CH.kpiType[t]||'unspecified').toLowerCase().trim().replace(/\s+/g,'-');return 't-'+l;};
@@ -1422,7 +1345,7 @@ function kpiTreeCmp(a,b){
   return nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b),undefined,{sensitivity:'base'});
 }
 /* Parent/Child tree — source of truth is btm_kpidriverbinding: the KPI column (btm_kpi) is the Parent, the Driver KPI column (btm_driverkpi) is the Child. Same cycle-safe traversal pattern as Process.html's KPI Hierarchy tab. A KPI can have more than one driver, so it may legitimately appear under more than one parent branch. */
-/* Depth-first rows of the Parent → Child tree, shared by KPI Setup and the KPI Catalogue.
+/* Depth-first rows of the Parent → Child tree, used by the KPI Catalogue.
    Returns [{k,depth,childCount,collapsed}] in display order; collapsed branches are skipped. */
 function kpiForest(list,drv,collapsed){
   const idToItem=new Map(list.map(k=>[recId(k),k]));
@@ -1449,72 +1372,6 @@ function kpiForest(list,drv,collapsed){
   roots.forEach(r=>walk(r,0));
   return out;
 }
-function kpiTreeHtml(list,q){
-  if(!list.length)return `<div class="empty">▦<strong>${q?'No match':'No KPIs found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a KPI.'}</span></div>`;
-  const collapsed=APP._kCollapsed||(APP._kCollapsed=new Set());
-  return `<div class="kpitree">${kpiForest(list,_kpiCache.drv,collapsed).map(n=>kpiTreeNodeHtml(n.k,n.depth,n.childCount,n.collapsed)).join('')}</div>`;
-}
-function kpiTreeNodeHtml(k,depth,childCount,collapsed){
-  const id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]),label=CH.kpiType[k[F.kpi.ktype]]||'Unspecified';
-  const metaParts=[];if(k[F.kpi.code])metaParts.push(k[F.kpi.code]);const fn=lnm(k,F.kpi.func);if(fn)metaParts.push(fn);const pr=lnm(k,F.kpi.process);if(pr)metaParts.push(pr);
-  const meta=metaParts.length?metaParts.join(' · '):'—';
-  const expander=childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();toggleKpiTreeCollapse('${id}')" aria-label="${collapsed?'Expand':'Collapse'}">${collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
-  return `<div class="kpitree-node ${tcls}" style="--kpi-depth:${depth*28}px;--kpi-rail:${depth>0?1:0}" onclick="go('#/kpis/${id}')">
-    ${expander}
-    ${childCount?`<span class="kpitree-child-count" title="Child KPIs">${childCount}</span>`:''}
-    <span class="kpitree-badge ${tcls}">${esc(label)}</span>
-    <div class="kpitree-info"><div class="kpitree-name">${esc(nameOf(T.kpi,k))}</div><div class="kpitree-meta">${esc(meta)}</div></div>
-    ${statusBadge(fv(k,F.kpi.status))}
-  </div>`;
-}
-function toggleKpiTreeCollapse(id){
-  if(!id)return;
-  const set=APP._kCollapsed||(APP._kCollapsed=new Set());
-  if(set.has(id))set.delete(id);else set.add(id);
-  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(APP._ksearch||'').trim().toLowerCase(),APP._kview==='review');
-}
-function collapseAllKpiTree(){
-  const rows=_kpiCache.rows||[];const ids=new Set(rows.map(recId));const parents=new Set();
-  (_kpiCache.drv||[]).forEach(b=>{const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);if(ids.has(pid)&&ids.has(cid))parents.add(pid);});
-  APP._kCollapsed=parents;
-  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(rows,(APP._ksearch||'').trim().toLowerCase(),false);
-}
-function expandAllKpiTree(){
-  APP._kCollapsed=new Set();
-  const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(APP._ksearch||'').trim().toLowerCase(),false);
-}
-function kpiSearch(v){APP._ksearch=v;const el=document.getElementById('kpi-body');if(el)el.innerHTML=kpiTableHtml(_kpiCache.rows||[],(v||'').trim().toLowerCase(),APP._kview==='review');}
-/* Bulk-mark Draft / Under-Redesign KPIs that are missing BI data as Pending BI Review */
-async function markAllPendingBi(){
-  if(BUSY)return;
-  const targets=(_kpiCache.rows||[]).filter(k=>biMissing(k).length>0 && (k[F.kpi.status]===1||k[F.kpi.status]===4));
-  if(!targets.length){toast('Nothing to mark','No Draft/Under-Redesign KPIs are missing BI data');return;}
-  confirmModal('Mark '+targets.length+' KPI(s) as Pending BI Review?','These KPIs are missing BI-needed data (Source, Data Source, Frequencies, Tech Owner, Region, KPI Level). They will move into the BI queue. Active and Retired KPIs are left unchanged.','Mark Pending',async()=>{
-    BUSY=true;IMPORT_CANCEL=false;biMarkModal(targets.length);
-    let updated=0,failed=0,done=0;const errors=[];
-    try{
-      for(let i=0;i<targets.length;i++){
-        if(IMPORT_CANCEL)break;
-        const id=recId(targets[i]);
-        try{const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);updated++;}
-        catch(e){failed++;errors.push(nameOf(T.kpi,targets[i])+': '+((e&&e.message)||'error'));}
-        done++;updateImportProgress(done,targets.length,{created:0,updated,skipped:0,failed});
-        await new Promise(r=>setTimeout(r,0));
-      }
-    }finally{
-      BUSY=false;memoForget(_kpiCache);
-      finishImportProgress({created:0,updated,skipped:0,failed,done,total:targets.length,cancelled:IMPORT_CANCEL,errors});
-      await loadRefs();
-      toast(IMPORT_CANCEL?'Stopped':'Done',updated+' marked Pending BI Review'+(failed?` · ${failed} failed`:''),failed>0);
-    }
-  });
-}
-function biMarkModal(total){
-  closeOverlay();
-  const o=document.createElement('div');o.className='overlay modal-overlay';
-  o.innerHTML=`<div class="modal" style="max-width:480px"><div class="modal-head"><h3>Marking KPIs as Pending BI Review</h3></div><div class="modal-body"><div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div><div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} KPI(s)…</div><div id="imp-counts" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="imp-errors"></div></div><div class="modal-foot" id="imp-foot"><button class="btn danger" id="imp-cancel" onclick="cancelImport(this)">Cancel</button></div></div>`;
-  document.body.appendChild(o);
-}
 /* KPI Hierarchy — an org-chart style tree, top → bottom. Layer N = depth in the Parent → Child tree
    (btm_kpidriverbinding: btm_kpi is the Parent, btm_driverkpi the Child). Boxes can be dragged:
    drop ON a box → becomes its child; drop on a box's TOP edge → takes its place and the box becomes
@@ -1524,13 +1381,11 @@ let _hier=null;
 async function viewKpiHierarchy(){
   loading();
   _hierFocusId=null;_hierEdgesData=[];
-  const cat=fromCatalogue();
-  const toggle=`<div class="view-toggle"><button onclick="setKview('list')">List</button><button class="active">Hierarchy</button>${biTab(false)}</div>`;
-  const head=(inner)=>$('#view').innerHTML=(cat?pageHead('1 · Setup','KPI Catalogue','Driver hierarchy of the KPIs in scope.',KCAT_TOGGLE(true)+KCAT_ACTIONS):pageHead('Foundation · KPI Dictionary','KPI Hierarchy','',toggle))+inner;
+  const head=(inner)=>$('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Driver hierarchy of the KPIs in scope.',KCAT_TOGGLE(true)+KCAT_ACTIONS)+inner;
   try{
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     // Same inclusive Region rule as the catalogue list: a KPI with no Region belongs to every Region.
-    if(cat&&APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
+    if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
     const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
     const [all,drv]=await Promise.all([
       L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
@@ -1718,7 +1573,7 @@ async function hierSave(){
   for(const e of upd) await run(()=>U(T.driver,e.id,Object.assign(B(T.driver,F.drv.kpi,T.kpi,e.parent),B(T.driver,F.drv.driver,T.kpi,e.child))));
   for(const e of add) await run(()=>{const p={[F.drv.dir]:e.dir||1};Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,e.parent),B(T.driver,F.drv.driver,T.kpi,e.child));return C(T.driver,p);});
   for(const e of del) await run(()=>D(T.driver,e.id));
-  memoForget(_kpiCache);memoForget(_kcatCache);memoForget(_bindCache);
+   memoForget(_kcatCache);memoForget(_bindCache);
   if(failed)toast('Some changes failed',`${failed} change(s) were not saved${firstErr?' — '+firstErr:''}. The saved hierarchy is shown again.`,true);
   else toast('Saved','Hierarchy updated');
   _hier=null;
@@ -1734,7 +1589,7 @@ function hierNodeClick(e,id){
 function hierNodeDblClick(e,id){
   e.stopPropagation();
   if(_hierClickTimer){clearTimeout(_hierClickTimer);_hierClickTimer=null;}
-  go((fromCatalogue()?'#/setup/kpis/':'#/kpis/')+id);
+  go('#/setup/kpis/'+id);
 }
 function toggleHierFocus(id){
   _hierFocusId=(_hierFocusId===id)?null:id;
@@ -1790,7 +1645,6 @@ document.addEventListener('mousemove',e=>{
   _hierDrag.el.scrollTop=_hierDrag.st-dy;
 });
 document.addEventListener('mouseup',()=>{ if(_hierDrag){_hierDrag.el.classList.remove('dragging');_hierDrag=null;} });
-const fromCatalogue=()=>(location.hash||'').indexOf('#/setup/kpis')===0;
 async function viewKpi(id){
   loading();
   const k=await G(T.kpi,id);if(!k){$('#view').innerHTML='<div class="empty">Not found</div>';return;}
@@ -1805,7 +1659,7 @@ async function viewKpi(id){
   const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:var(--text-muted)">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
   const kEdit=Object.assign({__id:id},k);
   const isData=kpiRecType(k)===REC_DATA;   // Data records do not show KPI-only fields
-  $('#view').innerHTML=`${fromCatalogue()?`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>`:`<button class="back" onclick="go('#/kpis')">← Back to KPI Setup</button>`}
+  $('#view').innerHTML=`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>
     <div class="record-head"><div><div class="eyebrow">${isData?'Data':'KPI · Layer '+esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
       <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${recTypePill(k)} ${statusBadge(st)}</div>
       <div class="head-actions">${k[F.kpi.status]===1?`<button class="btn primary" onclick="submitKpi('${id}')">Submit for BI Review</button>`:''}<button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
@@ -1872,15 +1726,15 @@ async function biApprove(id){
   if(dataOwner)Object.assign(p,B(T.kpi,F.kpi.dataowner,T.role,dataOwner));
   try{
     const cur=await G(T.kpi,id);
-    if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);return;}
-    await U(T.kpi,id,p);toast('Approved','BI fields saved · KPI is Active · PM handoff pending');closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);}catch(e){toast('Approve failed',(e&&e.message),true);}
+    if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();viewKpi(id);return;}
+    await U(T.kpi,id,p);toast('Approved','BI fields saved · KPI is Active · PM handoff pending');closeOverlay();await loadRefs();viewKpi(id);}catch(e){toast('Approve failed',(e&&e.message),true);}
 }
 function biReject(id){
   drawer('Reject KPI','A comment is mandatory on rejection (BRL-BTM-11). The KPI returns to Draft for the author.',
     `<div class="field wide"><span>Reason <b>*</b></span><textarea id="rej"></textarea></div>
      <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" onclick="once(this,doKpiReject,'${id}')">Reject → Draft</button></div></div>`);
 }
-async function doKpiReject(id){const c=document.getElementById('rej').value.trim();if(!c){toast('Comment required','',true);return;}const cur=await G(T.kpi,id);if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);return;}const d={};d[F.kpi.status]=1;d[F.kpi.revcomment]=c;d[F.kpi.revdate]=new Date().toISOString();await U(T.kpi,id,d);toast('Rejected','Returned to Draft');closeOverlay();await loadRefs();(APP._kview==='review')?viewKpis():viewKpi(id);}
+async function doKpiReject(id){const c=document.getElementById('rej').value.trim();if(!c){toast('Comment required','',true);return;}const cur=await G(T.kpi,id);if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();viewKpi(id);return;}const d={};d[F.kpi.status]=1;d[F.kpi.revcomment]=c;d[F.kpi.revdate]=new Date().toISOString();await U(T.kpi,id,d);toast('Rejected','Returned to Draft');closeOverlay();await loadRefs();viewKpi(id);}
 
 /* ---- KPI builder: author-stage fields. BI-review fields are filled on the BI Review screen ---- */
 const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookups excluded
@@ -1897,7 +1751,7 @@ const kpiOnlyFields=()=>[F.kpi.def,F.kpi.ktype,F.kpi.layer,F.kpi.formula];
 const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
 // RACI is hidden until the org design is finalised. Step numbers stay fixed, and role values already on a KPI are kept on save.
 const SHOW_RACI=false;
-// Thresholds & Decision Rules are hidden from KPI Setup the same way. Existing severity and rules are kept on save.
+// Thresholds & Decision Rules are hidden from the KPI builder the same way. Existing severity and rules are kept on save.
 const SHOW_THRESHOLDS=false;
 const KSTEPS=KTABS.map((n,i)=>({n,step:i+1})).filter(t=>(SHOW_RACI||t.n!=='RACI')&&(SHOW_THRESHOLDS||t.n!=='Thresholds & Rules'));
 // A Data record has no driver bindings, so its builder has no Drivers step.
@@ -2082,7 +1936,7 @@ async function saveKpi(){
     APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
     toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
     if(delFailed)toast('Some removals failed',delFailed+' related record(s) could not be deleted — open the KPI and remove them again',true);
-    if(location.hash==='#/setup/kpis'||location.hash==='#/setup/kpis/hierarchy'||!SHOW_KPI_SETUP)render(); else if(id)viewKpi(id); else viewKpis();
+    render();
   }catch(e){toast('Save failed',(e&&e.message),true);}
 }
 
@@ -2166,8 +2020,8 @@ function setupKpiRows(){
 }
 
 /* -------- KPI Catalogue -------- */
-// The KPI Setup builder is also reached from here: + New KPI opens it for a new KPI, and each row's
-// View / Edit open the KPI's page or the builder in edit mode. KPI Setup itself is unchanged.
+// The KPI builder is reached from here: + New KPI opens it for a new KPI, and each row's
+// View / Edit open the KPI's page or the builder in edit mode.
 const KCAT_TOGGLE=hier=>`<div class="view-toggle"><button class="${hier?'':'active'}" onclick="go('#/setup/kpis')">List</button><button class="${hier?'active':''}" onclick="go('#/setup/kpis/hierarchy')">Hierarchy</button></div>`;
 const KCAT_ACTIONS=`<button class="btn primary" onclick="newKpi()">+ New KPI</button><button class="btn" onclick="orgKpiModal()">Org KPI</button>`+
   `<button class="btn" onclick="once(this,exportKpis)" title="Export KPIs + driver links to an Excel workbook with dropdowns">⤓ Export</button><button class="btn" onclick="triggerKpiImport()" title="Import the edited workbook — rows with an id update; new rows create. Drivers sheet updates driver links.">⤒ Import</button><input type="file" id="kpiImportFile" accept=".xlsx,.csv" style="display:none" onchange="importKpis(this.files[0])">`;
@@ -2219,7 +2073,7 @@ async function viewSetupKpis(){
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
   $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+body;
 }
-/* Hierarchy tab of the catalogue: the KPI Setup driver graph, in the catalogue's scope. */
+/* Hierarchy tab of the catalogue: the driver graph, in the catalogue's scope. */
 async function viewSetupKpiHierarchy(){
   await loadRefsIfNeeded();
   ensureSetupScope();
@@ -2283,7 +2137,7 @@ function setupKpiTableHtml(){
   const recTabs=`<div class="view-toggle rec-filter">${[['','All',all.length],['kpi','KPIs',all.length-nData],['data','Data',nData]].map(([v,l,n])=>`<button class="${(APP._kcRec||'')===v?'active':''}" onclick="setupKcRecFilter('${v}')">${l} (${n})</button>`).join('')}</div>`;
   if(!rows.length)return (all.length?`<div class="kpitree-toolbar">${recTabs}</div>`:'')+ `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
   const collapsed=APP._kcCollapsed||(APP._kcCollapsed=new Set());
-  // Parent → Child tree from the driver bindings, the same order and nesting as KPI Setup's list.
+  // Parent → Child tree from the driver bindings, in KPI type order.
   const kpiCell=n=>{
     const k=n.k,id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]);
     const expander=n.childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();setupKcToggle('${id}')" aria-label="${n.collapsed?'Expand':'Collapse'}">${n.collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
@@ -2414,7 +2268,7 @@ function setupBindingsHtml(){
       <td style="text-align:right"><button class="lnk-del" onclick="setupBindDel('${id}')">remove</button></td>
     </tr>`;
   }).join('');
-  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th></th><th>Driver / Affects</th><th>Impact</th><th>Weight %</th>${SHOW_INV_ORDER?'<th>Order</th>':''}<th></th></tr></thead><tbody>${trs||'<tr><td colspan="${SHOW_INV_ORDER?7:6}"style="padding:14px;color:var(--text-muted)">No bindings yet in this Department + Function.</td></tr>'}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>KPI</th><th></th><th>Driver / Affects</th><th>Impact</th><th>Weight %</th>${SHOW_INV_ORDER?'<th>Order</th>':''}<th></th></tr></thead><tbody>${trs||`<tr><td colspan="${SHOW_INV_ORDER?7:6}" style="padding:14px;color:var(--text-muted)">No bindings yet in this Department + Function.</td></tr>`}</tbody></table></div>`;
 }
 /* "+ Add Binding" opens a popup instead of an always-visible inline form */
 function setupBindAddModal(){
@@ -2472,7 +2326,7 @@ async function setupBindSet(id,fieldKey,val){
 }
 function setupBindDel(id){
   confirmModal('Remove this binding?','This driver relationship will be permanently deleted.','Remove',async()=>{
-    try{ await D(T.driver,id); _bindCache.bindings=(_bindCache.bindings||[]).filter(b=>recId(b)!==id); memoForget(_bindCache); memoForget(_kpiCache); toast('Removed','Binding deleted'); }
+    try{ await D(T.driver,id); _bindCache.bindings=(_bindCache.bindings||[]).filter(b=>recId(b)!==id); memoForget(_bindCache);   toast('Removed','Binding deleted'); }
     catch(e){ toast('Delete failed',(e&&e.message)||'',true); }
     const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();
   });
@@ -2915,10 +2769,10 @@ const ROUTES=[
   [/^#\/setup\/orglinkage$/,()=>{shellFor('setupLinks');viewSetupOrgLinkage();}],
   [/^#\/processes\/(.+)$/,m=>{shellFor('processes');viewProcess(m[1]);}],
   [/^#\/processes$/,()=>{shellFor('processes');viewProcesses();}],
-  // While KPI Setup is hidden (SHOW_KPI_SETUP), its addresses open the same view in the KPI Catalogue.
-  [/^#\/kpis\/hierarchy$/,()=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis/hierarchy');APP._kview='hierarchy';shellFor('kpis');viewKpis();}],
-  [/^#\/kpis\/(.+)$/,m=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis/'+m[1]);shellFor('kpis');viewKpi(m[1]);}],
-  [/^#\/kpis$/,()=>{if(!SHOW_KPI_SETUP)return location.replace('#/setup/kpis');shellFor('kpis');viewKpis();}]
+  // The KPI Setup page was removed; its old addresses open the same view in the KPI Catalogue.
+  [/^#\/kpis\/hierarchy$/,()=>location.replace('#/setup/kpis/hierarchy')],
+  [/^#\/kpis\/(.+)$/,m=>location.replace('#/setup/kpis/'+m[1])],
+  [/^#\/kpis$/,()=>location.replace('#/setup/kpis')]
 ];
 let _activeNav='';
 let _forceShell=false;
@@ -2929,7 +2783,6 @@ function pageIdFromHash(h){
   if(path.indexOf('/setup/orglinkage')===0) return 'setupLinks';
   if(path.indexOf('/setup/kpis')===0) return 'setupKpis';
   if(path.indexOf('/processes')===0) return 'processes';
-  if(path.indexOf('/kpis')===0) return 'kpis';
   return 'setupKpis';
 }
 function shellFor(active){
@@ -3083,7 +2936,6 @@ async function boot(){
     try{bind("exportKpis", exportKpis);}catch(e){}
     try{bind("triggerKpiImport", triggerKpiImport);}catch(e){}
     try{bind("cancelImport", cancelImport);}catch(e){}
-    try{bind("setKview", setKview);}catch(e){}
     try{bind("importProgressModal", importProgressModal);}catch(e){}
     try{bind("updateImportProgress", updateImportProgress);}catch(e){}
     try{bind("finishImportProgress", finishImportProgress);}catch(e){}
@@ -3136,12 +2988,7 @@ async function boot(){
     try{bind("savePcr", savePcr);}catch(e){}
     try{bind("pcrDecision", pcrDecision);}catch(e){}
     try{bind("doPcrReject", doPcrReject);}catch(e){}
-    try{bind("viewKpis", viewKpis);}catch(e){}
-    try{bind("kpiTableHtml", kpiTableHtml);}catch(e){}
     try{bind("kpiTreeCmp", kpiTreeCmp);}catch(e){}
-    try{bind("kpiTreeHtml", kpiTreeHtml);}catch(e){}
-    try{bind("kpiTreeNodeHtml", kpiTreeNodeHtml);}catch(e){}
-    try{bind("toggleKpiTreeCollapse", toggleKpiTreeCollapse);}catch(e){}
     try{bind("hierDnDStart", hierDnDStart);}catch(e){}
     try{bind("hierDnDEnd", hierDnDEnd);}catch(e){}
     try{bind("hierDnDOver", hierDnDOver);}catch(e){}
@@ -3150,11 +2997,6 @@ async function boot(){
     try{bind("hierUndo", hierUndo);}catch(e){}
     try{bind("hierDiscard", hierDiscard);}catch(e){}
     try{bind("hierSave", hierSave);}catch(e){}
-    try{bind("collapseAllKpiTree", collapseAllKpiTree);}catch(e){}
-    try{bind("expandAllKpiTree", expandAllKpiTree);}catch(e){}
-    try{bind("kpiSearch", kpiSearch);}catch(e){}
-    try{bind("markAllPendingBi", markAllPendingBi);}catch(e){}
-    try{bind("biMarkModal", biMarkModal);}catch(e){}
     try{bind("viewKpiHierarchy", viewKpiHierarchy);}catch(e){}
     try{bind("hierNodeClick", hierNodeClick);}catch(e){}
     try{bind("hierNodeDblClick", hierNodeDblClick);}catch(e){}
@@ -3265,7 +3107,6 @@ async function boot(){
     try{bind("bySeq", bySeq);}catch(e){}
     try{bind("subsOf", subsOf);}catch(e){}
     try{bind("cov", cov);}catch(e){}
-    try{bind("pcrBadge", pcrBadge);}catch(e){}
     try{bind("stepCircle", stepCircle);}catch(e){}
     try{bind("row", row);}catch(e){}
     try{bind("funcKeyOf", funcKeyOf);}catch(e){}
@@ -3273,9 +3114,6 @@ async function boot(){
     try{bind("v", v);}catch(e){}
     try{bind("open", open);}catch(e){}
     try{bind("cnt", cnt);}catch(e){}
-    try{bind("biMissing", biMissing);}catch(e){}
-    try{bind("needsBiReview", needsBiReview);}catch(e){}
-    try{bind("biReviewSet", biReviewSet);}catch(e){}
     try{bind("kpiTreeTypeClass", kpiTreeTypeClass);}catch(e){}
     try{bind("renderNode", renderNode);}catch(e){}
     try{bind("head", head);}catch(e){}

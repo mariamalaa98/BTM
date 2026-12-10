@@ -30,10 +30,10 @@ test.describe("Foundation — Processes list", () => {
     await expect(page.locator("#proc-body tbody tr:not(.func-group)")).toHaveCount(2);
   });
 
-  test("Pending Change Requests tab shows only processes with a Draft request", async ({ page }) => {
-    await page.getByRole("button", { name: "Pending Change Requests (1)" }).click();
+  test("no Pending Change Requests tab or Change pending badge", async ({ page }) => {
+    await expect(page.getByRole("button", { name: /Pending Change Requests/ })).toHaveCount(0);
     await expect(page.locator("#proc-body")).toContainText("Claims Submission");
-    await expect(page.locator("#proc-body")).not.toContainText("Patient Check-in");
+    await expect(page.locator("#proc-body")).not.toContainText("Change pending");
   });
 
   test("Department filter narrows the list", async ({ page }) => {

@@ -3,8 +3,8 @@ import type { Page } from "@playwright/test";
 
 const step = (page: Page, name: string) => overlay(page).locator(".steps button", { hasText: name }).click();
 
-test.describe("KPI Setup is hidden for now (SHOW_KPI_SETUP = false)", () => {
-  test("no menu entry; its addresses open the KPI Catalogue, which has the Excel buttons", async ({ page }) => {
+test.describe("KPI Setup page is removed", () => {
+  test("no menu entry; its old addresses open the KPI Catalogue, which has the Excel buttons", async ({ page }) => {
     await open(page, "#/kpis");
     await expect(page).toHaveURL(/#\/setup\/kpis$/);
     await expect(page.locator(".page-head h1")).toHaveText("KPI Catalogue");
@@ -16,70 +16,6 @@ test.describe("KPI Setup is hidden for now (SHOW_KPI_SETUP = false)", () => {
     await goHash(page, "#/kpis/" + ID.kpiCollection);
     await expect(page).toHaveURL(new RegExp("#/setup/kpis/" + ID.kpiCollection + "$"));
     await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
-  });
-});
-
-// The KPI Setup page itself is hidden; these run again when SHOW_KPI_SETUP is set back to true.
-test.describe.skip("Foundation — KPI Setup list", () => {
-  test.beforeEach(async ({ page }) => {
-    await open(page, "#/kpis");
-  });
-
-  test("asks for a Department first; New KPI needs a full scope", async ({ page }) => {
-    await expect(page.locator("#view")).toContainText("Select a Department");
-    await page.getByRole("button", { name: "+ New KPI" }).click();
-    await expect(errorToast(page, "Pick scope first")).toBeVisible();
-    await expect(page.locator(".overlay")).toHaveCount(0);
-  });
-
-  test("lists the department's KPIs with summary counts", async ({ page }) => {
-    await setScope(page, "Finance");
-    const summary = page.locator(".kpi-summary");
-    await expect(summary).toContainText("Total4");
-    await expect(summary).toContainText("Active1");
-    await expect(summary).toContainText("Draft1");
-    await expect(page.locator(".kpitree-node")).toHaveCount(4);
-    // Claims Submitted drives Collection Rate, so it is nested under it.
-    const parent = page.locator(".kpitree-node", { hasText: "Collection Rate" });
-    await expect(parent.locator(".kpitree-child-count")).toHaveText("1");
-  });
-
-  test("search narrows the tree", async ({ page }) => {
-    await setScope(page, "Finance");
-    await page.locator("#kpiSearch").fill("denial");
-    await expect(page.locator(".kpitree-node")).toHaveCount(1);
-    await expect(page.locator(".kpitree-node")).toContainText("Denial Rate & Rework");
-  });
-
-  test("List / Hierarchy switch, including back from Hierarchy; no BI Review tab", async ({ page }) => {
-    await setScope(page, "Finance");
-    await page.locator(".view-toggle button", { hasText: "Hierarchy" }).click();
-    await expect(page.locator(".page-head h1")).toHaveText("KPI Hierarchy");
-    await expect(page.locator(".view-toggle button", { hasText: "Hierarchy" })).toHaveClass(/active/);
-
-    await page.locator(".view-toggle button", { hasText: "List" }).click();
-    await expect(page.locator(".page-head h1")).toHaveText("KPI Setup");
-    await expect(page.locator(".kpitree-node")).toHaveCount(4);
-
-    await expect(page.locator(".view-toggle button")).toHaveText(["List", "Hierarchy"]);
-    await page.locator(".view-toggle button", { hasText: "Hierarchy" }).click();
-    await expect(page.locator(".view-toggle button")).toHaveText(["List", "Hierarchy"]);
-  });
-
-  test("the direct Hierarchy link can switch back to List", async ({ page }) => {
-    await setScope(page, "Finance");
-    await goHash(page, "#/kpis/hierarchy");
-    await expect(page.locator(".page-head h1")).toHaveText("KPI Hierarchy");
-    await page.locator(".view-toggle button", { hasText: "List" }).click();
-    await expect(page).toHaveURL(/#\/kpis$/);
-    await expect(page.locator(".kpitree-node")).toHaveCount(4);
-  });
-
-  test("clicking a KPI opens its detail page", async ({ page }) => {
-    await setScope(page, "Finance");
-    await page.locator(".kpitree-node", { hasText: "Denial Rate" }).click();
-    await expect(page).toHaveURL(new RegExp(ID.kpiDenial));
-    await expect(page.locator(".record-head h1")).toHaveText("Denial Rate & Rework");
   });
 });
 

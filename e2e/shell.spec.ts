@@ -30,7 +30,7 @@ test.describe("App shell & navigation", () => {
 
   test("sidebar reaches every page and marks the current one", async ({ page }) => {
     await open(page, "#/setup/kpis");
-    await expect(page.locator(".side-item")).toHaveText(pages.map((p) => p.label)); // KPI Setup is hidden
+    await expect(page.locator(".side-item")).toHaveText(pages.map((p) => p.label)); // KPI Setup was removed
     for (const p of pages) {
       await page.locator(".side-item", { hasText: p.label }).click();
       await expect(page).toHaveURL(new RegExp(p.hash.replace(/\//g, "\\/") + "$"));

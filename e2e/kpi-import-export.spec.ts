@@ -3,7 +3,7 @@ import fs from "fs";
 
 test.describe("Foundation — KPI Excel export / import", () => {
   test.beforeEach(async ({ page }) => {
-    // KPI Setup is hidden, so Excel Export / Import runs from the KPI Catalogue.
+    // KPI Setup was removed, so Excel Export / Import runs from the KPI Catalogue.
     await open(page, "#/setup/kpis");
     await setScope(page, "Finance", "Revenue Cycle");
   });
