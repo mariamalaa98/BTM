@@ -611,6 +611,14 @@ function downloadBytes(name,bytes){const b=new Blob([bytes],{type:'application/v
 // Investigation Order on driver bindings is hidden everywhere (Driver Bindings, Excel, KPI page,
 // Hierarchy, builder). Values already stored in btm_investigationorder are kept, never cleared.
 const SHOW_INV_ORDER=false;
+// With the order hidden, driver lists no longer sort by it; they keep the order the bindings were added in.
+const DRIVER_SORT=SHOW_INV_ORDER?F.drv.order:'createdon';
+// BI Review was removed: Excel can no longer set "Pending BI Review" (status 2). A stored status 2 still exports as-is.
+const KPI_STATUS_SETTABLE=()=>Object.fromEntries(Object.entries(CH.kpiStatus).filter(([v])=>+v!==2));
+// Threshold management (PBI 79307) and Decision management (PBI 79311) are removed from BTM; both belong to the
+// Leadership module. BTM does not show, read, create or change thresholds or decision rules (builder, KPI page,
+// Excel). Stored values are left untouched.
+const SHOW_THRESHOLDS=false;
 const DRV_XLS_HEAD=()=>['driver id','KPI','KPI id','Driver KPI','Driver KPI id','Impact','Weight %',...(SHOW_INV_ORDER?['Investigation Order']:[]),'Relationship'];
 /* KPI export/import — all mandatory KPI metadata, round-trippable CSV (id is the key) */
 // Record Type (cr18c_recordtype): 1 = KPI, 2 = Data. Records saved before the column existed count as KPI.
@@ -633,7 +641,7 @@ function KCOLS(){return [
   {h:'KPI Formula',exp:k=>k[F.kpi.formula]||'',imp:(p,v)=>{p[F.kpi.formula]=v;}},
   {h:'Unit of Measure',exp:k=>CH.unit[k[F.kpi.unit]]||'',imp:(p,v)=>{const x=chVal(CH.unit,v);if(x!=null)p[F.kpi.unit]=x;}},
   {h:'Aggregation Rule',exp:k=>CH.aggRule[k[F.kpi.agg]]||'',imp:(p,v)=>{const x=chVal(CH.aggRule,v);if(x!=null)p[F.kpi.agg]=x;}},
-  {h:'Threshold Severity',exp:k=>CH.thresholdSev[k[F.kpi.sev]]||'',imp:(p,v)=>{const x=chVal(CH.thresholdSev,v);if(x!=null)p[F.kpi.sev]=x;}},
+  ...(SHOW_THRESHOLDS?[{h:'Threshold Severity',exp:k=>CH.thresholdSev[k[F.kpi.sev]]||'',imp:(p,v)=>{const x=chVal(CH.thresholdSev,v);if(x!=null)p[F.kpi.sev]=x;}}]:[]),
   {h:'Source System',exp:k=>CH.sourceSystem[k[F.kpi.src]]||'',imp:(p,v)=>{const x=chVal(CH.sourceSystem,v);if(x!=null)p[F.kpi.src]=x;}},
   {h:'Data Source (Fact)',exp:k=>k[F.kpi.dsfact]||'',imp:(p,v)=>{p[F.kpi.dsfact]=v;}},
   {h:'Refresh Frequency',exp:k=>CH.refreshFreq[k[F.kpi.ref]]||'',imp:(p,v)=>{const x=chVal(CH.refreshFreq,v);if(x!=null)p[F.kpi.ref]=x;}},
@@ -641,10 +649,10 @@ function KCOLS(){return [
   {h:'Tech Owner',exp:k=>CH.techOwner[k[F.kpi.tech]]||'',imp:(p,v)=>{const x=chVal(CH.techOwner,v);if(x!=null)p[F.kpi.tech]=x;}},
   {h:'Region',exp:k=>CH.region[k[F.kpi.region]]||'',imp:(p,v)=>{const x=chVal(CH.region,v);if(x!=null)p[F.kpi.region]=x;}},
   {h:'KPI Level',exp:k=>CH.kpiLevel[k[F.kpi.level]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLevel,v);if(x!=null)p[F.kpi.level]=x;}},
-  {h:'Status',exp:k=>CH.kpiStatus[k[F.kpi.status]]||'',imp:(p,v)=>{const x=chVal(CH.kpiStatus,v);if(x!=null)p[F.kpi.status]=x;}}
+  {h:'Status',exp:k=>CH.kpiStatus[k[F.kpi.status]]||'',imp:(p,v)=>{const x=chVal(KPI_STATUS_SETTABLE(),v);if(x!=null)p[F.kpi.status]=x;}}
 ];}
-const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],['Threshold Severity',CH.thresholdSev],['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',CH.kpiStatus],['Impact',CH.impactDir]];
-const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Threshold Severity':{ch:'Threshold Severity'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
+const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],...(SHOW_THRESHOLDS?[['Threshold Severity',CH.thresholdSev]]:[]),['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',KPI_STATUS_SETTABLE()],['Impact',CH.impactDir]];
+const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
 async function exportKpis(){
   const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
   const all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
@@ -1649,21 +1657,18 @@ async function viewKpi(id){
   loading();
   const k=await G(T.kpi,id);if(!k){$('#view').innerHTML='<div class="empty">Not found</div>';return;}
   const [drivers,paths,rules,cross]=await Promise.all([
-    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:F.drv.order}),
+    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:DRIVER_SORT}),
     L(T.path,{filter:`_${F.path.kpi}_value eq ${id}`,orderby:F.path.seq}),
-    L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}),
+    SHOW_THRESHOLDS?L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}):Promise.resolve([]),
     L(T.crossfn,{filter:`_${F.cf.kpi}_value eq ${id}`})
   ]);
   const st=fv(k,F.kpi.status);
-  const biDone=k[F.kpi.src]!=null&&k[F.kpi.dsfact]&&k[F.kpi.region]!=null&&k[F.kpi.level]!=null;
-  const review=k[F.kpi.status]===2?`<div class="route-card"><strong>Pending BI Review</strong><br><span style="font-size:10px;color:var(--text-muted)">BI completes Source, Data Source, Frequencies, Region and KPI Level, then approves (→ Active) or rejects (→ Draft).</span><div style="display:flex;gap:8px;margin-top:10px"><button class="btn primary sm" onclick="biReview('${id}')">Open BI Review</button></div></div>`:'';
   const kEdit=Object.assign({__id:id},k);
   const isData=kpiRecType(k)===REC_DATA;   // Data records do not show KPI-only fields
   $('#view').innerHTML=`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>
     <div class="record-head"><div><div class="eyebrow">${isData?'Data':'KPI · Layer '+esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
       <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${recTypePill(k)} ${statusBadge(st)}</div>
-      <div class="head-actions">${k[F.kpi.status]===1?`<button class="btn primary" onclick="submitKpi('${id}')">Submit for BI Review</button>`:''}<button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
-    ${review}
+      <div class="head-actions"><button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
     <div class="overview-grid" style="margin-top:16px">
       <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
         <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Record Type</dt><dd>${CH.recordType[kpiRecType(k)]}</dd>${isData?'':`<dt>KPI Type</dt><dd>${esc(fv(k,F.kpi.ktype)||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd>`}<dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
@@ -1672,71 +1677,20 @@ async function viewKpi(id){
       <div class="surface"><h3>${SHOW_RACI?'Scope &amp; RACI':'Scope'}</h3><dl class="details">
         <dt>Department</dt><dd>${esc(lnm(k,F.kpi.dept))}</dd><dt>Function</dt><dd>${esc(lnm(k,F.kpi.func))}</dd><dt>Process</dt><dd>${esc(lnm(k,F.kpi.process)||'—')}</dd>
         ${SHOW_RACI?`<dt>Owner (R)</dt><dd>${esc(lnm(k,F.kpi.owner)||'—')}</dd><dt>Function Owner (A)</dt><dd>${esc(lnm(k,F.kpi.fowner)||'—')}</dd>`:''}</dl></div></div>
-    <div class="surface"><h3>BI / Measurement ${biDone?'<span class="badge teal" style="margin-left:6px"><i></i>Reviewed</span>':'<span class="badge amber" style="margin-left:6px"><i></i>Pending BI</span>'}</h3><dl class="details">
+    <div class="surface"><h3>Measurement</h3><dl class="details">
         <dt>Source System</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd><dt>Data Source (Fact)</dt><dd>${esc(k[F.kpi.dsfact]||'—')}</dd>
         <dt>Refresh Frequency</dt><dd>${esc(fv(k,F.kpi.ref)||'—')}</dd><dt>Measurement Frequency</dt><dd>${esc(fv(k,F.kpi.mfreq)||'—')}</dd>
         <dt>Tech Owner</dt><dd>${esc(fv(k,F.kpi.tech)||'—')}</dd><dt>Data Owner</dt><dd>${esc(lnm(k,F.kpi.dataowner)||'—')}</dd>
         <dt>Region</dt><dd>${esc(fv(k,F.kpi.region)||'—')}</dd><dt>KPI Level</dt><dd>${esc(fv(k,F.kpi.level)||'—')}</dd>
-        <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd><dt>Reviewed</dt><dd>${k[F.kpi.revdate]?fmtDate(k[F.kpi.revdate]):'—'}${k[F.kpi.revcomment]?(' · '+esc(k[F.kpi.revcomment])):''}</dd></dl></div>
+        <dt>PM Handoff</dt><dd>${esc(fv(k,F.kpi.pm)||'—')}</dd></dl></div>
     <div class="surface"><h3>Driver Bindings${SHOW_INV_ORDER?' (investigation order)':''}</h3>${drivers.length?`<div class="table-wrap"><table><thead><tr>${SHOW_INV_ORDER?'<th>#</th>':''}<th>Driver KPI</th><th>Impact</th><th>Weight</th><th>Note</th></tr></thead><tbody>`+drivers.map(d=>`<tr>${SHOW_INV_ORDER?`<td class="mono">${d[F.drv.order]||''}</td>`:''}<td><strong>${esc(lnm(d,F.drv.driver))}</strong></td><td>${esc(fv(d,F.drv.dir)||'—')}</td><td>${d[F.drv.weight]!=null?esc(d[F.drv.weight])+'%':'—'}</td><td>${esc(d[F.drv.desc]||'—')}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No drivers bound.</p>'}</div>
     <div class="overview-grid"><div class="surface"><h3>Process Path</h3><div class="path-flow">${paths.length?paths.map(p=>`<span class="chip">${esc(lnm(p,F.path.process))}</span>`).join('<span style="color:var(--text-faint)">→</span>'):'<span style="font-size:11px;color:var(--text-muted)">No path.</span>'}</div></div>
       <div class="surface"><h3>Cross-Function</h3>${cross.length?cross.map(c=>`<span class="chip">${esc(lnm(c,F.cf.role))} · ${esc(lnm(c,F.cf.func))}</span>`).join(''):'<span style="font-size:11px;color:var(--text-muted)">None.</span>'}</div></div>
     ${SHOW_THRESHOLDS?`<div class="surface"><h3>Decision Rules</h3>${rules.length?`<div class="table-wrap"><table><thead><tr><th>Rule</th><th>Condition</th><th>Action</th><th>Owner</th><th>Due</th></tr></thead><tbody>`+rules.map(r=>`<tr><td><strong>${esc(r[F.rul.name])}</strong></td><td>${esc(fv(r,F.rul.op)||'')} ${r[F.rul.val]!=null?esc(r[F.rul.val]):''}${r[F.rul.dur]?' · '+esc(r[F.rul.dur]):''}</td><td>${esc(fv(r,F.rul.action)||'—')}</td><td>${esc(lnm(r,F.rul.owner)||'—')}</td><td>${r[F.rul.due]!=null?esc(r[F.rul.due])+'d':'—'}</td></tr>`).join('')+`</tbody></table></div>`:'<p style="font-size:11px;color:var(--text-muted)">No decision rules.</p>'}</div>`:''}`;
 }
-function submitKpi(id){confirmModal('Submit for BI Review?','The KPI enters the BI Reviewer queue. BI will complete Source, Data Source, Frequencies, Region and KPI Level, then approve.','Submit',async()=>{
-  try{
-    const cur=await G(T.kpi,id);
-    if(cur&&cur[F.kpi.status]!==1){toast('Already submitted','This KPI was already submitted for BI review by another user.',true);await loadRefs();viewKpi(id);return;}
-    const d={};d[F.kpi.status]=2;await U(T.kpi,id,d);toast('Submitted','KPI is now Pending BI Review');await loadRefs();viewKpi(id);
-  }catch(e){toast('Submit failed',(e&&e.message)||'',true);}});}
-
-/* BI Review screen — the reviewer fills the BI-only fields (mandatory) then Approves, or Rejects with a comment */
-async function biReview(id){
-  const k=await G(T.kpi,id); if(!k){toast('Not found','',true);return;}
-  APP._bi={id};
-  const g=(f,fb)=>k[f]!=null?k[f]:fb;
-  drawer('BI Review — '+nameOf(T.kpi,k),'Complete the BI-owned fields, then Approve (→ Active) or Reject (→ Draft). Starred fields are required to approve.',
-    `<div class="inline-note">Authored context — <b>${esc(nameOf(T.kpi,k))}</b> · ${esc(lnm(k,F.kpi.dept))} / ${esc(lnm(k,F.kpi.func))} · ${esc(fv(k,F.kpi.ktype)||'')} · ${esc(k[F.kpi.formula]||'')}</div>
-     <div class="form-grid" style="margin-top:12px">
-       <div class="field"><span>Source System <b>*</b></span><select id="b_src">${selOpts(CH.sourceSystem,g(F.kpi.src,1))}</select></div>
-       <div class="field"><span>Data Source (Dataverse table) <b>*</b></span><input id="b_dsfact" value="${esc(g(F.kpi.dsfact,'')||'')}" placeholder="Dataverse table"></div>
-       <div class="field"><span>Refresh Frequency <b>*</b></span><select id="b_ref">${selOpts(CH.refreshFreq,g(F.kpi.ref,4))}</select></div>
-       <div class="field"><span>Measurement Frequency <b>*</b></span><select id="b_mfreq">${selOpts(CH.measurementFreq,g(F.kpi.mfreq,3))}</select></div>
-       <div class="field"><span>Tech Owner <b>*</b></span><select id="b_tech">${selOpts(CH.techOwner,g(F.kpi.tech,1))}</select></div>
-       <div class="field"><span>Region <b>*</b></span><select id="b_region">${selOpts(CH.region,g(F.kpi.region,1))}</select></div>
-       <div class="field"><span>KPI Level <b>*</b></span><select id="b_level">${selOpts(CH.kpiLevel,g(F.kpi.level,620930001))}</select></div>
-       <div class="field"><span>Data Owner <small style="color:var(--text-muted)">(role, optional)</small></span><select id="b_dataowner"><option value="">—</option>${refOpts(T.role,lid(k,F.kpi.dataowner)||'')}</select></div>
-     </div>
-     <div class="form-actions" style="margin-top:16px"><button class="btn danger" onclick="biReject('${id}')">Reject → Draft</button>
-       <button class="btn primary" onclick="once(this,biApprove,'${id}')">Approve &amp; Activate</button></div>`, true);
-}
-function biCollect(){
-  const v=k=>{const e=document.getElementById(k);return e?e.value:'';};
-  const p={};
-  p[F.kpi.src]=+v('b_src'); p[F.kpi.dsfact]=v('b_dsfact').trim(); p[F.kpi.ref]=+v('b_ref');
-  p[F.kpi.mfreq]=+v('b_mfreq'); p[F.kpi.tech]=+v('b_tech'); p[F.kpi.region]=+v('b_region'); p[F.kpi.level]=+v('b_level');
-  return p;
-}
-async function biApprove(id){
-  // validate BI-mandatory (role Data Owner excluded)
-  for(const [idk,label] of BIREQ){const e=document.getElementById(idk);const val=e?e.value:'';if(val===''||val==null){toast('Missing required field',label+' is required to approve',true);return;}}
-  const p=biCollect();
-  p[F.kpi.status]=3; p[F.kpi.pm]=1; p[F.kpi.revdate]=new Date().toISOString();
-  const dataOwner=document.getElementById('b_dataowner').value;
-  if(dataOwner)Object.assign(p,B(T.kpi,F.kpi.dataowner,T.role,dataOwner));
-  try{
-    const cur=await G(T.kpi,id);
-    if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();viewKpi(id);return;}
-    await U(T.kpi,id,p);toast('Approved','BI fields saved · KPI is Active · PM handoff pending');closeOverlay();await loadRefs();viewKpi(id);}catch(e){toast('Approve failed',(e&&e.message),true);}
-}
-function biReject(id){
-  drawer('Reject KPI','A comment is mandatory on rejection (BRL-BTM-11). The KPI returns to Draft for the author.',
-    `<div class="field wide"><span>Reason <b>*</b></span><textarea id="rej"></textarea></div>
-     <div class="form-actions"><span></span><div style="display:flex;gap:8px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" onclick="once(this,doKpiReject,'${id}')">Reject → Draft</button></div></div>`);
-}
-async function doKpiReject(id){const c=document.getElementById('rej').value.trim();if(!c){toast('Comment required','',true);return;}const cur=await G(T.kpi,id);if(cur&&cur[F.kpi.status]!==2){toast('Already handled','This KPI was already approved or rejected by another reviewer',true);closeOverlay();await loadRefs();viewKpi(id);return;}const d={};d[F.kpi.status]=1;d[F.kpi.revcomment]=c;d[F.kpi.revdate]=new Date().toISOString();await U(T.kpi,id,d);toast('Rejected','Returned to Draft');closeOverlay();await loadRefs();viewKpi(id);}
-
-/* ---- KPI builder: author-stage fields. BI-review fields are filled on the BI Review screen ---- */
+/* BI Review was removed from BTM: no submit, review, approve or reject actions. Stored BI fields
+   (review date / comment, Pending BI Review status) are kept until their disposition is confirmed. */
+/* ---- KPI builder: author-stage fields ---- */
 const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookups excluded
   identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_rtype','Record Type'],['k_ktype','KPI Type'],['k_layer','KPI Layer'],['k_pol','Polarity']],
   process:[['k_proc','Primary Process']],
@@ -1751,15 +1705,12 @@ const kpiOnlyFields=()=>[F.kpi.def,F.kpi.ktype,F.kpi.layer,F.kpi.formula];
 const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
 // RACI is hidden until the org design is finalised. Step numbers stay fixed, and role values already on a KPI are kept on save.
 const SHOW_RACI=false;
-// Thresholds & Decision Rules are hidden from the KPI builder the same way. Existing severity and rules are kept on save.
-const SHOW_THRESHOLDS=false;
+// Thresholds & Decision Rules are hidden from the KPI builder the same way (SHOW_THRESHOLDS, declared with the Excel code). Existing severity and rules are kept on save.
 const KSTEPS=KTABS.map((n,i)=>({n,step:i+1})).filter(t=>(SHOW_RACI||t.n!=='RACI')&&(SHOW_THRESHOLDS||t.n!=='Thresholds & Rules'));
 // A Data record has no driver bindings, so its builder has no Drivers step.
 const kpiSteps=isData=>isData?KSTEPS.filter(t=>t.n!=='Drivers'):KSTEPS;
 const reqTabOf={k_name:1,k_bname:1,k_def:1,k_rtype:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
 
-/* BI-review mandatory (filled by BI on the review screen) — role lookups (Data Owner) excluded */
-const BIREQ=[['b_src','Source System'],['b_dsfact','Data Source (Fact)'],['b_ref','Refresh Frequency'],['b_mfreq','Measurement Frequency'],['b_tech','Tech Owner'],['b_region','Region'],['b_level','KPI Level']];
 
 const KDEFAULTS=()=>{const o={};o[F.kpi.rtype]=REC_KPI;o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
 function newKpi(){
@@ -1780,10 +1731,10 @@ async function editKpi(id){
   d.__owner=lid(k,F.kpi.owner)||''; d.__fowner=lid(k,F.kpi.fowner)||''; d.__aowner=lid(k,F.kpi.aowner)||''; d.__eowner=lid(k,F.kpi.eowner)||''; d.__dataowner=lid(k,F.kpi.dataowner)||'';
   // existing children
   const [drv,pth,crf,rul]=await Promise.all([
-    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:F.drv.order}),
+    L(T.driver,{filter:`_${F.drv.kpi}_value eq ${id}`,orderby:DRIVER_SORT}),
     L(T.path,{filter:`_${F.path.kpi}_value eq ${id}`,orderby:F.path.seq}),
     L(T.crossfn,{filter:`_${F.cf.kpi}_value eq ${id}`}),
-    L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}) ]);
+    SHOW_THRESHOLDS?L(T.rule,{filter:`_${F.rul.kpi}_value eq ${id}`}):Promise.resolve([]) ]);
   d.__drivers=drv.map(x=>({__id:recId(x),driver:lid(x,F.drv.driver),driverName:lnm(x,F.drv.driver),dir:x[F.drv.dir],weight:x[F.drv.weight],order:x[F.drv.order],desc:x[F.drv.desc]||''}));
   d.__paths=pth.map(x=>({__id:recId(x),type:x[F.path.type],process:lid(x,F.path.process),processName:lnm(x,F.path.process),seq:x[F.path.seq]}));
   d.__cross=crf.map(x=>({__id:recId(x),role:lid(x,F.cf.role),roleName:lnm(x,F.cf.role),func:lid(x,F.cf.func),funcName:lnm(x,F.cf.func),type:x[F.cf.type]||''}));
@@ -1813,7 +1764,7 @@ function kpiBuilder(){
     ${isData?'':`<div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>
     <div class="field"><span>KPI Layer ${M}</span><select id="k_layer">${selOpts(CH.kpiLayer,g(F.kpi.layer,2))}</select></div>`}
     <div class="field"><span>Polarity ${M}</span><select id="k_pol">${selOpts(CH.polarity,g(F.kpi.pol,1))}</select></div></div>
-    <div class="inline-note">KPI Code &amp; Context ID are generated on save. Source, Region, KPI Level and BI fields are completed at <b>BI Review</b>.</div>`;
+    <div class="inline-note">KPI Code &amp; Context ID are generated on save.</div>`;
   else if(step===2) f=`<div class="form-grid">
     <div class="field"><span>Department</span><select id="k_dept" disabled>${refOpts(T.dept,id?(d.__dept||APP.ctx.dept):APP.ctx.dept)}</select></div>
     <div class="field"><span>Function</span><select id="k_func" disabled>${refOpts(T.func,id?(d.__func||APP.ctx.func):APP.ctx.func)}</select></div>
@@ -1840,7 +1791,7 @@ function kpiBuilder(){
     <div class="field"><span>Action Owner — C</span><select id="k_aowner"><option value="">—</option>${refOpts(T.role,d.__aowner||'')}</select></div>
     <div class="field"><span>Escalation Owner — I</span><select id="k_eowner"><option value="">—</option>${refOpts(T.role,d.__eowner||'')}</select></div>
     <div class="field"><span>Data Owner</span><select id="k_dataowner"><option value="">—</option>${refOpts(T.role,d.__dataowner||'')}</select></div></div>
-    <div class="inline-note">RACI role assignments are optional here and can be completed during BI review.</div>`;
+    <div class="inline-note">RACI role assignments are optional.</div>`;
   else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight',...(SHOW_INV_ORDER?['Order']:[])],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),...(SHOW_INV_ORDER?[x.order]:[])]),
       `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px">${SHOW_INV_ORDER?'<input id="dr_order" type="number" placeholder="Order" style="max-width:80px">':''}<input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
   else f=relatedSection('cross','Cross-Function Contributors',['Role','Function','Contribution'],d.__cross.map(x=>[x.roleName||refName(T.role,x.role),x.funcName||refName(T.func,x.func),x.type||'—']),
@@ -1901,7 +1852,7 @@ async function saveKpi(){
   const payload={};
   payload[PRIMARY[T.kpi]]=d[PRIMARY[T.kpi]];
   [F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
-  [F.kpi.rtype,F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,F.kpi.sev,F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  [F.kpi.rtype,F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,...(SHOW_THRESHOLDS?[F.kpi.sev]:[]),F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
   if(+d[F.kpi.rtype]===REC_DATA) kpiOnlyFields().forEach(fk=>{payload[fk]=null;});   // a Data record keeps no KPI-only values
   if(!id){payload[F.kpi.status]=1;payload[F.kpi.phase]=1;}
   const deptId=id?(d.__dept||APP.ctx.dept):APP.ctx.dept, funcId=id?(d.__func||APP.ctx.func):APP.ctx.func;
@@ -1928,9 +1879,9 @@ async function saveKpi(){
     // Data records take no driver bindings: bindings staged before switching to Data are not created.
     if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;if(x.order!=null)r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
     for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await C(T.crossfn,r);}
-    for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
+    if(SHOW_THRESHOLDS)for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
     // delete related records the user removed from the form
-    const _del=[['__crossDel',T.crossfn],['__driversDel',T.driver],['__pathsDel',T.path],['__rulesDel',T.rule]];
+    const _del=[['__crossDel',T.crossfn],['__driversDel',T.driver],['__pathsDel',T.path],...(SHOW_THRESHOLDS?[['__rulesDel',T.rule]]:[])];
     let delFailed=0;
     for(const [key,ent] of _del){for(const did of (d[key]||[])){try{await D(ent,did);}catch(e){delFailed++;console.error('delete related',ent,did,e);}}}
     APP._kstep=1;APP._kdraft={__drivers:[],__paths:[],__cross:[],__rules:[]};APP._kediting='';
@@ -3005,12 +2956,6 @@ async function boot(){
     try{bind("applyHierFocusStyles", applyHierFocusStyles);}catch(e){}
     try{bind("hierDragStart", hierDragStart);}catch(e){}
     try{bind("viewKpi", viewKpi);}catch(e){}
-    try{bind("submitKpi", submitKpi);}catch(e){}
-    try{bind("biReview", biReview);}catch(e){}
-    try{bind("biCollect", biCollect);}catch(e){}
-    try{bind("biApprove", biApprove);}catch(e){}
-    try{bind("biReject", biReject);}catch(e){}
-    try{bind("doKpiReject", doKpiReject);}catch(e){}
     try{bind("newKpi", newKpi);}catch(e){}
     try{bind("editKpi", editKpi);}catch(e){}
     try{bind("fieldSel", fieldSel);}catch(e){}

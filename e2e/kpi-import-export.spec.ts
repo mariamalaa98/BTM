@@ -19,6 +19,9 @@ test.describe("Foundation — KPI Excel export / import", () => {
     fs.writeFileSync(file, dl.bytes);
     const bytes = dl.bytes;
     expect(bytes.subarray(0, 2).toString()).toBe("PK"); // zip container
+    // The workbook is stored uncompressed, so column headers can be read from the raw bytes.
+    expect(bytes.includes("KPI Layer")).toBe(true);
+    expect(bytes.includes("Threshold Severity")).toBe(false); // Thresholds are removed from BTM
 
     await page.locator("#kpiImportFile").setInputFiles(file);
     await expect(page.locator("#imp-status")).toContainText("Finished — processed 5 of 5 row(s)");
@@ -27,7 +30,7 @@ test.describe("Foundation — KPI Excel export / import", () => {
 
     const after = await dv.rows("strategy_kpis");
     const keys = ["strategy_name", "strategy_kpitype", "btm_kpilayer", "btm_polarity", "strategy_aggregatetype", "btm_status",
-      "_strategy_department_value", "_strategy_function_value", "_strategy_process_value"];
+      "_strategy_department_value", "_strategy_function_value", "_strategy_process_value", "btm_thresholdseverity"];
     for (const b of before) {
       const a = after.find((r) => r.strategy_kpisid === b.strategy_kpisid);
       for (const k of keys) expect(a?.[k] ?? null, `${b.strategy_name} · ${k}`).toEqual(b[k] ?? null);

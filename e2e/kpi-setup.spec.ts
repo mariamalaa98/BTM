@@ -1,4 +1,4 @@
-import { test, expect, open, goHash, setScope, pick, toast, errorToast, overlay, confirm, ID } from "./fixtures";
+import { test, expect, open, goHash, setScope, pick, toast, errorToast, overlay, ID } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const step = (page: Page, name: string) => overlay(page).locator(".steps button", { hasText: name }).click();
@@ -19,7 +19,7 @@ test.describe("KPI Setup page is removed", () => {
   });
 });
 
-test.describe("Foundation — KPI detail & BI review", () => {
+test.describe("Foundation — KPI detail", () => {
   test("shows choice labels and drivers, but not thresholds or decision rules", async ({ page }) => {
     await open(page, "#/kpis/" + ID.kpiCollection);
     await expect(page.locator(".record-head h1")).toHaveText("Collection Rate");
@@ -32,7 +32,7 @@ test.describe("Foundation — KPI detail & BI review", () => {
     await expect(drivers).toContainText("Claims Submitted");
     await expect(drivers).toContainText("Positive");
     await expect(drivers).toContainText("60%");
-    // Thresholds & Decision Rules are hidden from KPI Setup.
+    // Thresholds & Decision Rules are hidden.
     await expect(view).not.toContainText("Decision Rules");
     await expect(view.locator("dt", { hasText: /^Threshold$/ })).toHaveCount(0);
     await expect(view).not.toContainText(/undefined|null%|nulld|NaN/);
@@ -45,40 +45,24 @@ test.describe("Foundation — KPI detail & BI review", () => {
     await expect(page.locator("#view")).toContainText("No drivers bound.");
   });
 
-  test("Submit for BI Review moves a Draft to Pending", async ({ page, dv }) => {
+  // BI Review was removed from BTM (PBI 79303). Its stored data is kept until its disposition is confirmed.
+  test("a Draft KPI has no BI Review action", async ({ page }) => {
     await open(page, "#/kpis/" + ID.kpiClaims);
-    await page.getByRole("button", { name: "Submit for BI Review" }).click();
-    await confirm(page, "Submit");
-    await expect(toast(page, "Submitted")).toBeVisible();
-    await expect(page.locator(".record-head .badge")).toHaveText("Pending BI Review");
-    expect((await dv.find("strategy_kpis", ID.kpiClaims))?.btm_status).toBe(2);
+    await expect(page.locator(".record-head h1")).toHaveText("Claims Submitted");
+    await expect(page.getByRole("button", { name: /BI Review/ })).toHaveCount(0);
+    await expect(page.locator(".surface h3", { hasText: /^Measurement$/ })).toHaveCount(1);
+    await expect(page.locator("#view")).not.toContainText("BI Review");
+    await expect(page.locator("#view")).not.toContainText("Pending BI");
   });
 
-  test("BI approval requires the BI fields, then activates", async ({ page, dv }) => {
+  test("a KPI already Pending BI Review shows no review card or actions, and keeps its stored status", async ({ page, dv }) => {
     await open(page, "#/kpis/" + ID.kpiDenial);
-    await page.getByRole("button", { name: "Open BI Review" }).click();
-    await expect(overlay(page).locator("h2")).toHaveText("BI Review — Denial Rate & Rework");
-    const approve = overlay(page).getByRole("button", { name: "Approve & Activate" });
-    await approve.click();
-    await expect(errorToast(page, "Missing required field")).toContainText("Data Source (Fact)");
-    await page.locator("#b_dsfact").fill("fact_claims");
-    await approve.click();
-    await expect(toast(page, "Approved")).toBeVisible();
-    await expect(page.locator(".record-head .badge")).toHaveText("Active");
-    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ btm_status: 3, btm_pmhandoffstatus: 1, btm_datasourcefact: "fact_claims" });
-  });
-
-  test("BI rejection needs a comment and returns the KPI to Draft", async ({ page, dv }) => {
-    await open(page, "#/kpis/" + ID.kpiDenial);
-    await page.getByRole("button", { name: "Open BI Review" }).click();
-    await overlay(page).getByRole("button", { name: "Reject → Draft" }).click();
-    const reject = overlay(page).getByRole("button", { name: "Reject → Draft" });
-    await reject.click();
-    await expect(errorToast(page, "Comment required")).toBeVisible();
-    await page.locator("#rej").fill("Formula unclear");
-    await reject.click();
-    await expect(toast(page, "Rejected")).toBeVisible();
-    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ btm_status: 1, btm_bireviewcomment: "Formula unclear" });
+    await expect(page.locator(".record-head h1")).toHaveText("Denial Rate & Rework");
+    await expect(page.locator(".route-card")).toHaveCount(0);
+    for (const name of ["Open BI Review", "Approve & Activate", "Reject → Draft", "Submit for BI Review"])
+      await expect(page.getByRole("button", { name })).toHaveCount(0);
+    await expect(page.locator("#view dt", { hasText: /^Reviewed$/ })).toHaveCount(0);
+    expect((await dv.find("strategy_kpis", ID.kpiDenial))?.btm_status).toBe(2);
   });
 });
 
