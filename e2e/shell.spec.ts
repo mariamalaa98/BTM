@@ -102,6 +102,15 @@ test.describe("App shell & navigation", () => {
     await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxDept") }).locator(".cmb-input")).toHaveValue("Finance");
   });
 
+  test("the filter lists start with All …, with no empty row (Bug 84649)", async ({ page }) => {
+    await open(page, "#/processes");
+    for (const [id, first] of [["#ctxDept", "All departments"], ["#ctxFunc", "All functions"]]) {
+      await page.locator(id).locator("xpath=..").locator(".cmb-input").click();
+      await expect(page.locator(".cmb-opt:visible").first()).toHaveText(first);
+      expect((await page.locator(".cmb-opt:visible").allTextContents()).filter((l) => !l.trim())).toEqual([]);
+    }
+  });
+
   test("× clears the Function filter on every page, and it stays cleared", async ({ page }) => {
     for (const hash of ["#/setup/kpis", "#/setup/bindings", "#/setup/orglinkage", "#/processes"]) {
       await open(page, hash);
@@ -117,11 +126,24 @@ test.describe("App shell & navigation", () => {
     }
   });
 
-  test("Setup pages open on the first department that has functions, and its first function", async ({ page }) => {
+  test("picking a Department leaves Function on All functions on every page (Bug 84526)", async ({ page }) => {
+    for (const hash of ["#/setup/kpis", "#/setup/bindings", "#/setup/orglinkage", "#/processes"]) {
+      await open(page, hash);
+      await setScope(page, "Operations");
+      await expect(page.locator("#ctxDept")).toHaveValue(ID.deptOps);
+      await expect(page.locator("#ctxFunc")).toHaveValue("");
+      // Only Operations' functions are offered, and the user can still pick one.
+      expect(await page.locator("#ctxFunc option").allInnerTexts()).toEqual(["All functions", "Patient Services"]);
+      await setScope(page, undefined, "Patient Services");
+      await expect(page.locator("#ctxFunc")).toHaveValue(ID.funcPatient);
+    }
+  });
+
+  test("Setup pages open on the first department that has functions, with Function on All functions (Bug 84526)", async ({ page }) => {
     // "Account Management" sorts first but has no functions, so it is skipped.
     await open(page, "#/setup/bindings");
     await expect(page.locator("#ctxDept")).toHaveValue(/.+/);
     await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxDept") }).locator(".cmb-input")).toHaveValue("Finance");
-    await expect(page.locator(".ctx-chip").filter({ has: page.locator("#ctxFunc") }).locator(".cmb-input")).toHaveValue("Accounting");
+    await expect(page.locator("#ctxFunc")).toHaveValue("");
   });
 });

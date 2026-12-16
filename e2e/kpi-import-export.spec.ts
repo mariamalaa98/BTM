@@ -59,7 +59,55 @@ test.describe("Foundation — KPI Excel export / import", () => {
       strategy_kpitype: 620930001, btm_kpilayer: 2, btm_status: 1,
       _strategy_department_value: ID.deptFinance, _strategy_function_value: ID.funcRevenue, _strategy_process_value: ID.procClaims,
     });
-    expect(String(created?.btm_kpicontextid)).toMatch(/^KPI_Context_KPI-.+_Revenue Cycle$/);
+    // KPI_Context_<code>_<function>, cut to the column's limit (30 in the test data).
+    expect(String(created?.btm_kpicontextid)).toMatch(/^KPI_Context_KPI-/);
+    expect(String(created?.btm_kpicontextid).length).toBeLessThanOrEqual(30);
+  });
+
+  test("import skips driver rows that are inverse (Bug 86188), already bound (Bug 86193) or use a Data record (Bug 86207)", async ({ page, dv }, testInfo) => {
+    const bytes = await page.evaluate(() => {
+      const write = (window as unknown as { xlsxWrite: (s: unknown[]) => Uint8Array }).xlsxWrite;
+      const head = ["driver id", "KPI", "KPI id", "Driver KPI", "Driver KPI id", "Impact", "Weight %", "Relationship"];
+      const row = (kpi: string, driver: string) => ["", kpi, "", driver, "", "Positive", 10, ""];
+      return Array.from(write([
+        { name: "KPIs", rows: [["id", "KPI Name"], ["", "Imported KPI"]] },
+        { name: "Drivers", rows: [head,
+          row("Claims Submitted", "Collection Rate"), // inverse of the existing binding
+          row("Claims Submitted", "Denial Rate & Rework"), // valid
+          row("Denial Rate & Rework", "Claims Submitted"), // inverse of the row above
+          row("Collection Rate", "Claims Submitted"), // already bound before the import
+          row("Claims Submitted", "Denial Rate & Rework"), // repeats row 3
+          row("Collection Rate", "Unclassified KPI")] }, // a Data record
+      ]));
+    });
+    const file = testInfo.outputPath("inverse.xlsx");
+    fs.writeFileSync(file, Buffer.from(bytes));
+    await page.locator("#kpiImportFile").setInputFiles(file);
+    await expect(page.locator("#imp-errors")).toContainText("Driver row 2");
+    await expect(page.locator("#imp-errors")).toContainText("Driver row 4");
+    await expect(page.locator("#imp-errors")).toContainText('Driver row 7: "Unclassified KPI" is a Data record');
+    for (const n of [5, 6]) await expect(page.locator("#imp-errors")).toContainText("Driver row " + n);
+    await expect(page.locator("#imp-errors")).not.toContainText("Driver row 3");
+    expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(2);
+  });
+
+  test("import never gives a Data record a KPI Type or KPI Layer (Bug 86400)", async ({ page, dv }, testInfo) => {
+    const file = testInfo.outputPath("data.csv");
+    fs.writeFileSync(file, [
+      "id,KPI Name,Record Type,KPI Type,KPI Layer",
+      ",Bed Count,Data,Output,Driver", // new Data record
+      ID.kpiBlank + ",,,Output,Driver", // saved as Data; the sheet does not say
+      ID.kpiDenial + ",,,Output,Driver", // a KPI
+    ].join("\n"));
+    await page.locator("#kpiImportFile").setInputFiles(file);
+    await expect(toast(page, "Import complete")).toContainText("1 created · 2 updated");
+    const bed = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "Bed Count");
+    expect(bed?.cr18c_recordtype).toBe(2);
+    for (const r of [bed, await dv.find("strategy_kpis", ID.kpiBlank)]) {
+      expect(r?.strategy_kpitype ?? null).toBeNull();
+      expect(r?.btm_kpilayer ?? null).toBeNull();
+    }
+    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ strategy_kpitype: 620930001, btm_kpilayer: 2 });
   });
 
   test("a row that fails to save is counted and listed", async ({ page, dv }, testInfo) => {

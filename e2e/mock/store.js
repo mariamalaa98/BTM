@@ -47,6 +47,13 @@ function displayName(logical, id) {
 
 /* Writes: "nav@odata.bind": "/set(id)" becomes _nav_value plus its formatted name. */
 function applyWrite(logical, row, data) {
+  // Like Dataverse, a text value longer than its column allows fails the whole write.
+  for (const col of (SCHEMA.text && SCHEMA.text[logical]) || []) {
+    const v = data && data[col.name];
+    if (typeof v === 'string' && v.length > col.max) {
+      throw new Error(`A validation error occurred.  The length of the '${col.name}' attribute of the '${logical}' entity exceeded the maximum allowed length of '${col.max}'.`);
+    }
+  }
   for (const [k, v] of Object.entries(data || {})) {
     const bind = k.match(/^(.+)@odata\.bind$/);
     if (bind) {
@@ -265,7 +272,13 @@ export const client = {
           AttributeType: a.type || 'Decimal',
           IsCustomAttribute: true,
           DisplayName: { UserLocalizedLabel: { Label: a.label } },
-        }));
+        })).concat(((SCHEMA.text && SCHEMA.text[logical]) || []).map((a) => ({
+          LogicalName: a.name,
+          AttributeType: a.memo ? 'Memo' : 'String',
+          MaxLength: a.max,
+          IsCustomAttribute: true,
+          DisplayName: { UserLocalizedLabel: { Label: a.label } },
+        })));
       }
       return { data };
     });

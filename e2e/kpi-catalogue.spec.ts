@@ -1,4 +1,4 @@
-import { test, expect, open, setScope, pick, toast, errorToast, overlay, ID } from "./fixtures";
+import { test, expect, open, setScope, pick, clearPick, toast, errorToast, overlay, ID } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 /** Unlocks one catalogue row for editing (rows are read-only until their Edit is clicked). */
@@ -16,6 +16,7 @@ test.describe("1 · Setup — KPI Catalogue", () => {
   });
 
   test("a function with no KPIs shows the empty state", async ({ page }) => {
+    await setScope(page, undefined, "Accounting");
     await expect(page.locator(".section-toolbar h2")).toContainText("KPIs in Finance");
     await expect(page.locator("#setup-kpi-body")).toContainText("No KPIs match");
   });
@@ -59,9 +60,13 @@ test.describe("1 · Setup — KPI Catalogue", () => {
 
   test("empty Type / Aggregation / Layer / Process show '— not set —' instead of a fake value", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
+    const row = await unlock(page, "Unclassified KPI");
+    // Seeded as Data; as a KPI it has every field, still empty.
+    await pick(page, row.locator("select").nth(0), "KPI");
+    await row.getByRole("button", { name: "Done" }).click();
     const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
     for (const i of [2, 3, 4, 6]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
-    const row = await unlock(page, "Unclassified KPI");
+    await unlock(page, "Unclassified KPI");
     for (const i of [1, 2, 3, 5]) {
       await expect(row.locator("select").nth(i)).toHaveValue("");
       await expect(row.locator("select").nth(i).locator("option:checked")).toHaveText("— not set —");
@@ -70,14 +75,14 @@ test.describe("1 · Setup — KPI Catalogue", () => {
 
   test("changing a cell saves immediately", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
-    const row = await unlock(page, "Unclassified KPI");
+    const row = await unlock(page, "Denial Rate");
     await pick(page, row.locator("select").nth(3), "Driver");
     await expect(toast(page, "Saved")).toBeVisible();
-    expect((await dv.find("strategy_kpis", ID.kpiBlank))?.btm_kpilayer).toBe(2);
+    expect((await dv.find("strategy_kpis", ID.kpiDenial))?.btm_kpilayer).toBe(2);
     // The row stays unlocked after a save; Done locks it again and shows the new value.
     await expect(row.locator("select").nth(3)).toHaveValue("2");
     await row.getByRole("button", { name: "Done" }).click();
-    const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
+    const locked = page.locator("#setup-kpi-body tr", { hasText: "Denial Rate" });
     await expect(locked.locator("td").nth(4)).toHaveText("Driver");
     await expect(page.locator("#setup-kpi-body select")).toHaveCount(0);
   });
@@ -85,23 +90,43 @@ test.describe("1 · Setup — KPI Catalogue", () => {
   test("Record Type: KPI / Data tag, filter tabs and inline change", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const body = page.locator("#setup-kpi-body");
-    await expect(body.locator("tr", { hasText: "Claims Submitted" }).locator(".rec-pill")).toHaveText("Data");
+    await expect(body.locator("tr", { hasText: "Unclassified KPI" }).locator(".rec-pill")).toHaveText("Data");
     // A KPI saved before the column existed counts as a KPI.
-    await expect(body.locator("tr", { hasText: "Unclassified KPI" }).locator(".rec-pill")).toHaveText("KPI");
+    await expect(body.locator("tr", { hasText: "Denial Rate" }).locator(".rec-pill")).toHaveText("KPI");
     const tabs = body.locator(".rec-filter button");
     await expect(tabs).toHaveText(["All (4)", "KPIs (3)", "Data (1)"]);
     await tabs.filter({ hasText: "Data" }).click();
     await expect(body.locator("tbody tr")).toHaveCount(1);
-    await expect(body.locator("tbody tr")).toContainText("Claims Submitted");
+    await expect(body.locator("tbody tr")).toContainText("Unclassified KPI");
     await tabs.filter({ hasText: "KPIs" }).click();
     await expect(body.locator("tbody tr")).toHaveCount(3);
-    await expect(body).not.toContainText("Claims Submitted");
+    await expect(body).not.toContainText("Unclassified KPI");
     await tabs.filter({ hasText: "All" }).click();
-    const row = await unlock(page, "Unclassified KPI");
+    const row = await unlock(page, "Denial Rate");
     await pick(page, row.locator("select").nth(0), "Data");
     await expect(toast(page, "Saved")).toBeVisible();
-    expect((await dv.find("strategy_kpis", ID.kpiBlank))?.cr18c_recordtype).toBe(2);
+    expect((await dv.find("strategy_kpis", ID.kpiDenial))?.cr18c_recordtype).toBe(2);
     await expect(tabs).toHaveText(["All (4)", "KPIs (2)", "Data (2)"]);
+  });
+
+  test("KPI Type and KPI Layer are locked for a Data record (Bug 86400)", async ({ page, dv }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    const row = await unlock(page, "Denial Rate");
+    await expect(row.locator("select")).toHaveCount(6);
+    await pick(page, row.locator("select").nth(0), "Data");
+    await expect(toast(page, "Saved")).toBeVisible();
+    // Record Type, Aggregation, Function and Process stay editable.
+    await expect(row.locator("select")).toHaveCount(4);
+    for (const i of [2, 4]) {
+      await expect(row.locator("td").nth(i).locator("select, input")).toHaveCount(0);
+      await expect(row.locator("td").nth(i)).toHaveText("—");
+    }
+    // The old values are not kept behind the lock.
+    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ cr18c_recordtype: 2, strategy_kpitype: null, btm_kpilayer: null });
+
+    await pick(page, row.locator("select").nth(0), "KPI");
+    await expect(row.locator("select")).toHaveCount(6);
+    await expect(row.locator("select").nth(1).locator("option:checked")).toHaveText("— not set —");
   });
 
   test("only one row is editable at a time", async ({ page }) => {
@@ -134,6 +159,24 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     expect(await dv.rows("strategy_kpis")).toHaveLength(6);
   });
 
+  test("each Region gives its own Business Unit list: Group is not a copy of All regions (Bug 84516)", async ({ page }) => {
+    const bu = page.locator("#ctxBu option");
+    // The two "Andalusia Hospitals" keep the server order, so compare the sorted texts.
+    const all = ["All business units", "Andalusia Egypt", "Andalusia Group HQ", "Andalusia Hospitals (Egypt)", "Andalusia Hospitals (KSA)", "Andalusia KSA"];
+    const sortedOptions = async () => (await bu.allInnerTexts()).sort();
+    await pick(page, "#ctxRegion", "KSA");
+    await expect(bu).toHaveText(["All business units", "Andalusia Hospitals", "Andalusia KSA"]);
+    await clearPick(page, "#ctxRegion"); // All regions
+    await expect(bu).toHaveCount(all.length);
+    expect(await sortedOptions()).toEqual(all);
+    await pick(page, "#ctxRegion", "Group");
+    await expect(bu).toHaveText(["All business units", "Andalusia Group HQ"]);
+    await clearPick(page, "#ctxRegion");
+    // Picking it fills Region with Egypt, so the label then drops its "(Egypt)" suffix.
+    await pick(page, "#ctxBu", "Andalusia Hospitals (Egypt)", { verify: false });
+    await expect(page.locator("#ctxBu")).toHaveValue(ID.buHospEgypt);
+  });
+
   test.describe("Org KPI", () => {
     test("requires a name", async ({ page, dv }) => {
       await page.getByRole("button", { name: "Org KPI" }).click();
@@ -161,6 +204,33 @@ test.describe("1 · Setup — KPI Catalogue", () => {
       await overlay(page).getByRole("button", { name: "Create" }).click();
       await expect(toast(page, "Created")).toContainText("Org Outcome added");
       expect((await dv.rows("pm_orgoutcome")).map((r) => r.pm_name)).toContain("Patient Trust");
+    });
+
+    test("refuses a name that is already used for the same type (Bug 85968)", async ({ page, dv }) => {
+      await page.getByRole("button", { name: "Org KPI" }).click();
+      const create = overlay(page).getByRole("button", { name: "Create" });
+      for (const same of ["Revenue Growth", "  revenue   GROWTH "]) {
+        await page.locator("#ok_name").fill(same);
+        await create.click();
+        await expect(errorToast(page, "Name already used").last()).toContainText('An Org Output named "Revenue Growth" already exists');
+        await expect(create).toBeEnabled();
+      }
+      await pick(page, "#ok_type", "Org Outcome");
+      await page.locator("#ok_name").fill("financial sustainability");
+      await create.click();
+      await expect(errorToast(page, "Name already used").last()).toContainText('An Org Outcome named "Financial Sustainability" already exists');
+      await expect(overlay(page)).toBeVisible();
+      expect(await dv.rows("pm_orgoutput")).toHaveLength(1);
+      expect(await dv.rows("pm_orgoutcome")).toHaveLength(1);
+    });
+
+    test("creates nothing when existing names cannot be checked (Bug 85968)", async ({ page, dv }) => {
+      await page.getByRole("button", { name: "Org KPI" }).click();
+      await page.locator("#ok_name").fill("Market Share");
+      await dv.failNext("list", "pm_orgoutput", "Network error");
+      await overlay(page).getByRole("button", { name: "Create" }).click();
+      await expect(errorToast(page, "Create failed")).toContainText("Network error");
+      expect(await dv.rows("pm_orgoutput")).toHaveLength(1);
     });
 
     test("a failed create keeps the dialog open and shows the error", async ({ page, dv }) => {

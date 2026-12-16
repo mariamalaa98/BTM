@@ -1,4 +1,4 @@
-import { test, expect, open, setScope, pick, toast, errorToast, overlay, confirm, ID } from "./fixtures";
+import { test, expect, open, setScope, pick, clearPick, offered, toast, errorToast, overlay, confirm, ID } from "./fixtures";
 
 test.describe("1 · Setup — Driver Bindings", () => {
   test.beforeEach(async ({ page }) => {
@@ -6,7 +6,8 @@ test.describe("1 · Setup — Driver Bindings", () => {
   });
 
   test("Add Binding needs at least two KPIs in scope", async ({ page }) => {
-    // Default scope is Finance · Accounting, which has no KPIs.
+    // Finance · Accounting has no KPIs.
+    await setScope(page, undefined, "Accounting");
     await expect(page.locator("#setup-bind-body")).toContainText("No bindings yet");
     await page.getByRole("button", { name: "+ Add Binding" }).click();
     await expect(errorToast(page, "Need 2+ KPIs")).toBeVisible();
@@ -40,16 +41,80 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await expect(errorToast(page, "KPI and Driver required")).toBeVisible();
 
       await pick(page, "#sb_kpi", "Collection Rate");
-      await pick(page, "#sb_driver", "Collection Rate");
-      await create.click();
-      await expect(errorToast(page, "Pick two different KPIs")).toBeVisible();
-
       await pick(page, "#sb_driver", "Denial Rate");
       await create.click();
       await expect(errorToast(page, "Weight required")).toBeVisible();
 
       await expect(overlay(page).locator("#sb_order")).toHaveCount(0);
       expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
+    });
+
+    test("a KPI picked on one side is not offered on the other (Bug 85515)", async ({ page }) => {
+      const has = async (id: string, name: string) => (await offered(page, id)).some((l) => l.startsWith(name));
+      await pick(page, "#sb_kpi", "Collection Rate");
+      expect(await has("#sb_driver", "Collection Rate")).toBe(false);
+      expect(await has("#sb_driver", "Denial Rate")).toBe(true);
+      // Typing its name does not bring it back.
+      const driver = page.locator("#sb_driver").locator("xpath=..").locator(".cmb-input");
+      await driver.fill("Collection Rate");
+      await driver.press("Enter");
+      await expect(page.locator("#sb_driver")).not.toHaveValue(ID.kpiCollection);
+
+      await pick(page, "#sb_driver", "Denial Rate");
+      expect(await has("#sb_kpi", "Denial Rate")).toBe(false);
+      // Changing or clearing the first pick offers it again.
+      await clearPick(page, "#sb_kpi");
+      expect(await has("#sb_driver", "Collection Rate")).toBe(true);
+    });
+
+    test("refuses the inverse of a binding, directly or through a chain (Bug 86188)", async ({ page, dv }) => {
+      const create = overlay(page).getByRole("button", { name: "Create Binding" });
+      const fill = async (kpi: string, driver: string) => {
+        await pick(page, "#sb_kpi", kpi);
+        await pick(page, "#sb_driver", driver);
+        await page.locator("#sb_weight").fill("10");
+        await create.click();
+      };
+      // Claims Submitted is already a driver of Collection Rate.
+      await fill("Claims Submitted", "Collection Rate");
+      await expect(errorToast(page, "Inverse binding not allowed")).toContainText('"Claims Submitted" is already a driver of "Collection Rate"');
+      await expect(overlay(page)).toBeVisible();
+      expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
+
+      // Collection Rate > Claims Submitted > Denial Rate is a valid chain; closing it is not.
+      await pick(page, "#sb_driver", "Denial Rate");
+      await create.click();
+      await expect(toast(page, "Added")).toBeVisible();
+      await page.getByRole("button", { name: "+ Add Binding" }).click();
+      await fill("Denial Rate", "Collection Rate");
+      await expect(errorToast(page, "Inverse binding not allowed").last()).toContainText('is already below "Collection Rate" in the KPI hierarchy');
+      expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(2);
+    });
+
+    test("refuses a binding that already exists, even with other values (Bug 86193)", async ({ page, dv }) => {
+      await pick(page, "#sb_kpi", "Collection Rate");
+      await pick(page, "#sb_driver", "Claims Submitted");
+      await pick(page, "#sb_dir", "Negative");
+      await page.locator("#sb_weight").fill("15");
+      await overlay(page).getByRole("button", { name: "Create Binding" }).click();
+      await expect(errorToast(page, "Binding already exists")).toContainText('"Claims Submitted" is already a driver of "Collection Rate"');
+      await expect(overlay(page)).toBeVisible();
+      expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
+    });
+
+    test("Data records are not offered; any KPI layers can be bound (Bug 86207)", async ({ page, dv }) => {
+      for (const id of ["#sb_kpi", "#sb_driver"]) {
+        const labels = await offered(page, id);
+        expect(labels.some((l) => l.startsWith("Denial Rate"))).toBe(true);
+        expect(labels.some((l) => l.startsWith("Unclassified KPI"))).toBe(false);
+      }
+      // Denial Rate is a Cause and Claims Submitted a Driver: the layer is only for information.
+      await pick(page, "#sb_kpi", "Denial Rate");
+      await pick(page, "#sb_driver", "Claims Submitted");
+      await page.locator("#sb_weight").fill("10");
+      await overlay(page).getByRole("button", { name: "Create Binding" }).click();
+      await expect(toast(page, "Added")).toBeVisible();
+      expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(2);
     });
 
     test("creates a binding and lists it", async ({ page, dv }) => {
@@ -83,6 +148,48 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await expect(errorToast(page, "Save failed")).toContainText("Network error");
       await expect(overlay(page)).toBeVisible();
     });
+  });
+
+  test("a listed binding does not offer the other side's KPI (Bug 85515)", async ({ page }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    const sel = page.locator("#setup-bind-body tbody tr").first().locator("select");
+    const kpiSide = await offered(page, sel.nth(0)), driverSide = await offered(page, sel.nth(1));
+    expect(kpiSide.some((l) => l.startsWith("Collection Rate"))).toBe(true);
+    expect(kpiSide.some((l) => l.startsWith("Claims Submitted"))).toBe(false);
+    expect(driverSide.some((l) => l.startsWith("Claims Submitted"))).toBe(true);
+    expect(driverSide.some((l) => l.startsWith("Collection Rate"))).toBe(false);
+  });
+
+  test("changing a row into the inverse of another is refused and put back (Bug 86188)", async ({ page, dv }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    await page.getByRole("button", { name: "+ Add Binding" }).click();
+    await pick(page, "#sb_kpi", "Claims Submitted");
+    await pick(page, "#sb_driver", "Denial Rate");
+    await page.locator("#sb_weight").fill("10");
+    await overlay(page).getByRole("button", { name: "Create Binding" }).click();
+    const rows = page.locator("#setup-bind-body tbody tr");
+    await expect(rows).toHaveCount(2);
+    // The new row (Claims Submitted > Denial Rate) would become Claims Submitted > Collection Rate.
+    const driver = page.locator("#setup-bind-body tbody tr select").filter({ has: page.locator("option:checked", { hasText: "Denial Rate" }) });
+    await pick(page, driver, "Collection Rate", { verify: false });
+    await expect(errorToast(page, "Inverse binding not allowed")).toBeVisible();
+    await expect(driver).toHaveCount(1);
+    expect((await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_driverkpi_value === ID.kpiCollection)).toHaveLength(0);
+  });
+
+  test("changing a row into a copy of another is refused and put back (Bug 86193)", async ({ page, dv }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    await page.getByRole("button", { name: "+ Add Binding" }).click();
+    await pick(page, "#sb_kpi", "Collection Rate");
+    await pick(page, "#sb_driver", "Denial Rate");
+    await page.locator("#sb_weight").fill("10");
+    await overlay(page).getByRole("button", { name: "Create Binding" }).click();
+    await expect(page.locator("#setup-bind-body tbody tr")).toHaveCount(2);
+    const driver = page.locator("#setup-bind-body tbody tr select").filter({ has: page.locator("option:checked", { hasText: "Denial Rate" }) });
+    await pick(page, driver, "Claims Submitted", { verify: false });
+    await expect(errorToast(page, "Binding already exists")).toBeVisible();
+    await expect(driver).toHaveCount(1);
+    expect((await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_driverkpi_value === ID.kpiClaims)).toHaveLength(1);
   });
 
   test("editing weight saves it", async ({ page, dv }) => {

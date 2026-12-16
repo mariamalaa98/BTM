@@ -4,7 +4,7 @@ import { test as base, expect, type Locator, type Page } from "@playwright/test"
 const g = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 export const ID = {
   regionKsa: g(1), regionEgypt: g(2),
-  buKsa: g(11), buEgypt: g(12),
+  buKsa: g(11), buEgypt: g(12), buHospKsa: g(13), buHospEgypt: g(14), buGroupHq: g(15),
   deptFinance: g(21), deptOps: g(22),
   funcRevenue: g(31), funcAccounting: g(32), funcPatient: g(33),
   roleFinMgr: g(41), roleBi: g(42),
@@ -115,6 +115,17 @@ export async function pick(page: Page, select: string | Locator, optionText: str
     await input.press("Enter"); // the combo's own "apply typed text" path
   }
   if (opts.verify !== false) await expect(sel.locator("option:checked")).toContainText(optionText);
+}
+
+/** The option labels a searchable select offers when its list is opened. */
+export async function offered(page: Page, select: string | Locator): Promise<string[]> {
+  const sel = typeof select === "string" ? page.locator(select) : select;
+  const input = sel.locator("xpath=..").locator(".cmb-input");
+  await input.click();
+  await expect(page.locator(".cmb-opt:visible").first()).toBeVisible();
+  const labels = await page.locator(".cmb-opt:visible").allTextContents();
+  await input.press("Escape");
+  return labels;
 }
 
 /** Clear a searchable select with its × button (back to its blank "All …" option). */

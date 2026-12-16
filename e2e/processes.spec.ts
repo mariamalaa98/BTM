@@ -74,6 +74,16 @@ test.describe("Foundation — New / edit process", () => {
     await expect(page.locator("#f_func option")).toHaveText(["Accounting", "Revenue Cycle"]);
   });
 
+  test("records without a name are not offered or picked by default (Bug 84649)", async ({ page }) => {
+    await expect(page.locator("#f_role option:checked")).toHaveText("BI Analyst");
+    for (const id of ["#f_dept", "#f_func", "#f_role"]) {
+      await page.locator(id).locator("xpath=..").locator(".cmb-input").click();
+      const labels = await page.locator(".cmb-opt:visible").allTextContents();
+      expect(labels.length).toBeGreaterThan(1);
+      expect(labels.filter((l) => !l.trim())).toEqual([]);
+    }
+  });
+
   test("a sub-process needs a parent", async ({ page }) => {
     await pick(page, "#f_class", "Sub");
     await page.locator("#f_name").fill("Sub step");
@@ -89,6 +99,41 @@ test.describe("Foundation — New / edit process", () => {
     await page.locator("#f_desc").fill("desc");
     await overlay(page).getByRole("button", { name: "Create Process" }).click();
     await expect(errorToast(page, "Sequence already used")).toBeVisible();
+  });
+
+  test("rejects numbers and special characters in the name (Bug 84606)", async ({ page, dv }) => {
+    const create = overlay(page).getByRole("button", { name: "Create Process" });
+    await pick(page, "#f_func", "Revenue Cycle");
+    await page.locator("#f_seq").fill("5");
+    await pick(page, "#f_role", "Finance Manager");
+    await page.locator("#f_desc").fill("desc");
+    for (const bad of ["12345", "Refund 2", "Refund @#$", "Refund_Handling", "Refund-Handling"]) {
+      await page.locator("#f_name").fill(bad);
+      await create.click();
+      await expect(errorToast(page, "Invalid Process Name").last()).toContainText("letters and spaces only");
+    }
+    expect(await dv.rows("strategy_process")).toHaveLength(3);
+    await page.locator("#f_name").fill("معالجة المُطالبات");
+    await create.click();
+    await expect(toast(page, "Created")).toBeVisible();
+    expect((await dv.rows("strategy_process")).some((r) => r.strategy_name === "معالجة المُطالبات")).toBe(true);
+  });
+
+  test("the button keeps its height while the action runs (Bug 84910)", async ({ page }) => {
+    await page.locator("#f_name").fill("Refund Handling");
+    await page.locator("#f_seq").fill("5");
+    await page.locator("#f_desc").fill("desc");
+    const create = overlay(page).getByRole("button", { name: "Create Process" });
+    const before = await create.evaluate((el: HTMLElement) => el.offsetHeight);
+    // The busy state can be over within milliseconds, so it is measured the moment the spinner appears.
+    await create.evaluate((el: HTMLElement) => {
+      new MutationObserver(() => {
+        if (el.querySelector(".spin")) document.body.dataset.busyHeight = String(el.offsetHeight);
+      }).observe(el, { childList: true });
+    });
+    await create.click();
+    await expect(toast(page, "Created")).toBeVisible();
+    await expect(page.locator("body")).toHaveAttribute("data-busy-height", String(before));
   });
 
   test("creates a process as Draft", async ({ page, dv }) => {
@@ -232,10 +277,49 @@ test.describe("Foundation — Process detail", () => {
   test("edits the process", async ({ page, dv }) => {
     await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
     await expect(page.locator("#f_name")).toHaveValue("Claims Submission");
-    await page.locator("#f_name").fill("Claims Submission v2");
+    await page.locator("#f_name").fill("Claims Submission Revised");
     await overlay(page).getByRole("button", { name: /Save/ }).click();
     await expect(toast(page, "Saved")).toContainText("Process updated");
-    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("Claims Submission v2");
+    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("Claims Submission Revised");
+  });
+
+  test("an edited name must be letters and spaces, but an older name can be kept (Bug 84606)", async ({ page, dv }) => {
+    await open(page, "#/processes/" + ID.procOps);
+    await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
+    await page.locator("#f_name").fill("Patient Check-in 2");
+    await overlay(page).getByRole("button", { name: /Save/ }).click();
+    await expect(errorToast(page, "Invalid Process Name")).toBeVisible();
+    expect((await dv.find("strategy_process", ID.procOps))?.strategy_name).toBe("Patient Check-in");
+    await page.locator("#f_name").fill("Patient Check-in");
+    await page.locator("#f_desc").fill("Updated description");
+    await overlay(page).getByRole("button", { name: /Save/ }).click();
+    await expect(toast(page, "Saved")).toBeVisible();
+    expect((await dv.find("strategy_process", ID.procOps))?.btm_description).toBe("Updated description");
+  });
+
+  test("a name box stops at the column's character limit and says so (Bug 84563)", async ({ page, dv }) => {
+    await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
+    const name = page.locator("#f_name");
+    await expect(name).toHaveAttribute("maxlength", "100");
+    await name.fill("x".repeat(150));
+    await expect(name).toHaveValue("x".repeat(100));
+    await expect(overlay(page).locator(".char-limit")).toHaveText("Maximum 100 characters reached.");
+    await name.press("Backspace");
+    await expect(overlay(page).locator(".char-limit")).toHaveCount(0);
+    await overlay(page).getByRole("button", { name: /Save/ }).click();
+    await expect(toast(page, "Saved")).toBeVisible();
+    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("x".repeat(99));
+  });
+
+  test("a value over the limit is stopped before saving, with a readable error (Bug 84563)", async ({ page, dv }) => {
+    await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
+    await expect(page.locator("#f_name")).toHaveAttribute("maxlength", "100");
+    // Script-set values skip maxlength, the way a stale or unlimited form would.
+    await page.locator("#f_name").evaluate((el: HTMLInputElement) => { el.removeAttribute("maxlength"); el.value = "y".repeat(150); });
+    await overlay(page).getByRole("button", { name: /Save/ }).click();
+    await expect(errorToast(page, "Save failed")).toContainText('"Process Name" is too long (150 characters). It can have at most 100 characters');
+    await expect(errorToast(page, "Save failed")).not.toContainText("attribute of the");
+    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("Claims Submission");
   });
 
   test("Back returns to the list", async ({ page }) => {

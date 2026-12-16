@@ -27,6 +27,13 @@ export const SCHEMA = {
     pm_outcomecontribution: [{ name: 'pm_weight', label: 'Weight' }],
     pm_orgoutputoutcome: [{ name: 'pm_weight', label: 'Weight' }],
   },
+  // Text column limits, served as metadata and enforced on write like Dataverse does.
+  text: {
+    strategy_process: [{ name: 'strategy_name', label: 'Process Name', max: 100 }, { name: 'btm_description', label: 'Description', max: 2000, memo: true }],
+    // The generated Context ID (KPI_Context_<code>_<function>) is longer than 30, so it must be cut to fit.
+    strategy_kpis: [{ name: 'strategy_name', label: 'KPI Name', max: 100 }, { name: 'btm_kpicontextid', label: 'KPI Context ID', max: 30 }],
+    btm_kpidriverbinding: [{ name: 'btm_relationshipdescription', label: 'Relationship Description', max: 50 }],
+  },
 };
 
 /* Choice labels: real Dataverse returns them as FormattedValue annotations. */
@@ -79,7 +86,7 @@ const g = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 /* Stable ids the specs refer to. */
 export const ID = {
   regionKsa: g(1), regionEgypt: g(2), regionGroup: g(3),
-  buKsa: g(11), buEgypt: g(12),
+  buKsa: g(11), buEgypt: g(12), buHospKsa: g(13), buHospEgypt: g(14), buGroupHq: g(15),
   deptAccount: g(20), deptFinance: g(21), deptOps: g(22),
   funcRevenue: g(31), funcAccounting: g(32), funcPatient: g(33),
   roleFinMgr: g(41), roleBi: g(42), roleOpsLead: g(43),
@@ -113,19 +120,26 @@ export function buildSeed() {
     businessunit: [
       { id: ID.buKsa, name: 'Andalusia KSA', cr603_region: lk('crd04_regions', ID.regionKsa) },
       { id: ID.buEgypt, name: 'Andalusia Egypt', cr603_region: lk('crd04_regions', ID.regionEgypt) },
+      // Same name in two regions: the Business Unit filter must tell them apart.
+      { id: ID.buHospKsa, name: 'Andalusia Hospitals', cr603_region: lk('crd04_regions', ID.regionKsa) },
+      { id: ID.buHospEgypt, name: 'Andalusia Hospitals', cr603_region: lk('crd04_regions', ID.regionEgypt) },
+      { id: ID.buGroupHq, name: 'Andalusia Group HQ', cr603_region: lk('crd04_regions', ID.regionGroup) },
     ],
-    cr603_chklst_departments: [
+    cr603_chklst_departments: [      { id: g(29) }, // nameless, see anoyer_role
+
       // Sorts first and has no functions — the Setup pages must not open on it.
       { id: ID.deptAccount, hr_name: 'Account Management' },
       { id: ID.deptFinance, hr_name: 'Finance' },
       { id: ID.deptOps, hr_name: 'Operations' },
     ],
-    hr_function: [
+    hr_function: [      { id: g(39), hr_department: lk('cr603_chklst_departments', ID.deptFinance) }, // nameless, see anoyer_role
+
       { id: ID.funcRevenue, hr_name: 'Revenue Cycle', hr_department: lk('cr603_chklst_departments', ID.deptFinance) },
       { id: ID.funcAccounting, hr_name: 'Accounting', hr_department: lk('cr603_chklst_departments', ID.deptFinance) },
       { id: ID.funcPatient, hr_name: 'Patient Services', hr_department: lk('cr603_chklst_departments', ID.deptOps) },
     ],
-    anoyer_role: [
+    anoyer_role: [      { id: g(49) }, // saved without a name, as some live reference records are: never offered in a list (Bug 84649)
+
       { id: ID.roleFinMgr, anoyer_name: 'Finance Manager' },
       { id: ID.roleBi, anoyer_name: 'BI Analyst' },
       { id: ID.roleOpsLead, anoyer_name: 'Operations Lead' },
@@ -167,7 +181,7 @@ export function buildSeed() {
         btm_kpiownerrole: lk('anoyer_role', ID.roleFinMgr),
       },
       {
-        id: ID.kpiClaims, strategy_name: 'Claims Submitted', cr18c_kpicode: 'KPI-002', cr18c_recordtype: 2, strategy_kpitype: 620930001, btm_kpilayer: 2,
+        id: ID.kpiClaims, strategy_name: 'Claims Submitted', cr18c_kpicode: 'KPI-002', cr18c_recordtype: 1, strategy_kpitype: 620930001, btm_kpilayer: 2,
         btm_polarity: 1, strategy_aggregatetype: 989230001, btm_status: 1,
         strategy_department: lk('cr603_chklst_departments', ID.deptFinance), strategy_function: lk('hr_function', ID.funcRevenue),
         strategy_process: lk('strategy_process', ID.procClaims),
@@ -178,7 +192,7 @@ export function buildSeed() {
         strategy_department: lk('cr603_chklst_departments', ID.deptFinance), strategy_function: lk('hr_function', ID.funcRevenue),
       },
       {
-        id: ID.kpiBlank, strategy_name: 'Unclassified KPI', cr18c_kpicode: 'KPI-004',
+        id: ID.kpiBlank, strategy_name: 'Unclassified KPI', cr18c_kpicode: 'KPI-004', cr18c_recordtype: 2,
         strategy_department: lk('cr603_chklst_departments', ID.deptFinance), strategy_function: lk('hr_function', ID.funcRevenue),
       },
       {

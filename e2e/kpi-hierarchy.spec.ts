@@ -75,6 +75,13 @@ test.describe("KPI Hierarchy — org-chart tree with drag & drop", () => {
     await expect(layer(page, ID.kpiCollection)).toHaveText("Layer 1");
   });
 
+  test("a Data record cannot be linked by dragging (Bug 86207)", async ({ page }) => {
+    await drag(page, `.hier-loose .hier-node[data-kpi-id="${ID.kpiBlank}"]`, ID.kpiCollection, "child");
+    await expect(errorToast(page, "Only KPIs can be bound")).toContainText('"Unclassified KPI" is a Data record');
+    await expect(loose(page, ID.kpiBlank)).toBeVisible();
+    await expect(page.locator(".hier-draft")).toHaveCount(0);
+  });
+
   test("a new link is created on Save, and the top strip makes a KPI top level", async ({ page, dv }) => {
     await drag(page, `.hier-loose .hier-node[data-kpi-id="${ID.kpiDenial}"]`, ID.kpiCollection, "child");
     await page.getByRole("button", { name: "Save changes" }).click();

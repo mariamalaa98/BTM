@@ -149,8 +149,8 @@ function recId(rec){ for(const k in rec){ if(/id$/i.test(k) && !k.includes('@') 
 function qstr(o){const p=[];if(o.select)p.push('$select='+o.select);if(o.filter)p.push('$filter='+o.filter);if(o.orderby)p.push('$orderby='+o.orderby);if(o.top)p.push('$top='+o.top);return p.length?'?'+p.join('&'):'';}
 async function L(entity,o){ if(!HAS)return []; try{return await host.list(entity,o||{});}catch(e){console.error('list',entity,e);toast('Load failed',(e&&e.message)||entity,true);return [];} }
 async function G(entity,id){ if(!HAS)return null; try{return await host.get(entity,id);}catch(e){console.error('get',entity,e);return null;} }
-async function C(entity,data){ const id=await host.create(entity,data); return String(id||'').replace(/[{}]/g,''); }
-async function U(entity,id,data){ return host.update(entity,id,data); }
+async function C(entity,data){ await assertTextFits(entity,data); const id=await host.create(entity,data); return String(id||'').replace(/[{}]/g,''); }
+async function U(entity,id,data){ await assertTextFits(entity,data); return host.update(entity,id,data); }
 async function D(entity,id){ if(!HAS)return; return host.remove(entity,id); }
 /* @odata.bind using the real navigation-property name discovered from metadata */
 function B(parentEntity,field,targetEntity,id){
@@ -175,6 +175,63 @@ async function metaBootstrap(){
   return true;
 }
 
+/* Text length limits (Bug 84563). Each free-text box maps to the column it is saved into; that column's
+   maximum length comes from Dataverse metadata and is set as the box's maxlength, so typing or pasting stops
+   at the limit instead of failing on save. A note under the box says when the limit is reached. */
+const TEXT_INPUTS=()=>({
+  f_name:[T.process,PRIMARY[T.process]], f_desc:[T.process,F.proc.desc],
+  a_name:[T.activity,F.act.name], a_sla:[T.activity,F.act.sla], a_desc:[T.activity,F.act.desc],
+  re_desc:[T.related,F.rel.desc],
+  wl_name:[T.workflow,F.wf.name], wl_ver:[T.workflow,F.wf.ver], wl_desc:[T.workflow,F.wf.desc],
+  w_name:[T.workflow,F.wf.name], w_ver:[T.workflow,F.wf.ver], w_desc:[T.workflow,F.wf.desc],
+  pcr_need:[T.pcr,F.pcr.need], pcr_rej:[T.pcr,F.pcr.comment],
+  k_name:[T.kpi,PRIMARY[T.kpi]], k_bname:[T.kpi,F.kpi.bname], k_def:[T.kpi,F.kpi.def], k_formula:[T.kpi,F.kpi.formula],
+  k_num:[T.kpi,F.kpi.num], k_den:[T.kpi,F.kpi.den], k_inv:[T.kpi,F.kpi.inv],
+  ru_name:[T.rule,F.rul.name], ru_dur:[T.rule,F.rul.dur], dr_desc:[T.driver,F.drv.desc], cf_type:[T.crossfn,F.cf.type],
+  ok_name:[T.orgoutput,PRIMARY[T.orgoutput]],
+});
+const _textLimits={};
+function textLimitsFor(entity){
+  if(!HAS||!host.textLimits) return Promise.resolve({});
+  if(!_textLimits[entity]) _textLimits[entity]=host.textLimits(entity).catch(e=>{console.warn('text limits',entity,e);delete _textLimits[entity];return {};});
+  return _textLimits[entity];
+}
+function textLimitNote(el){
+  const max=el.maxLength, full=max>0&&el.value.length>=max;
+  let note=el.nextElementSibling&&el.nextElementSibling.classList.contains('char-limit')?el.nextElementSibling:null;
+  if(!full){ if(note) note.remove(); return; }
+  if(!note){ note=document.createElement('small'); note.className='char-limit'; note.setAttribute('role','status'); note.style.cssText='display:block;color:var(--text-muted);font-size:11px;margin-top:3px'; el.insertAdjacentElement('afterend',note); }
+  note.textContent='Maximum '+max+' characters reached.';
+}
+function applyTextLimits(){
+  const map=TEXT_INPUTS();
+  Object.keys(map).forEach(id=>{
+    const el=document.getElementById(id); if(!el||el.dataset.lim) return;
+    el.dataset.lim='1';
+    const [entity,column]=map[id];
+    textLimitsFor(entity).then(limits=>{
+      const lim=limits[column]; if(!lim||!el.isConnected) return;
+      el.maxLength=lim.max;
+      el.addEventListener('input',()=>textLimitNote(el));
+      textLimitNote(el);
+    });
+  });
+}
+
+/* Checked before every write (Bug 84563 / 85585): a text value longer than its column fails here, with a
+   readable message, before anything is sent — so a multi-record save never stops half-way on a length error. */
+async function textTooLong(entity,data){
+  const limits=await textLimitsFor(entity);
+  for(const k of Object.keys(data||{})){
+    const v=data[k],lim=limits[k];
+    if(lim&&typeof v==='string'&&v.length>lim.max) return '"'+(lim.label||k)+'" is too long ('+v.length+' characters). It can have at most '+lim.max+' characters; shorten it and try again.';
+  }
+  return '';
+}
+async function assertTextFits(entity,data){ const msg=await textTooLong(entity,data); if(msg) throw new Error(msg); }
+/* Cuts a generated (not user-typed) value to its column's limit. */
+async function fitGenerated(entity,column,value){ const lim=(await textLimitsFor(entity))[column]; return lim&&value.length>lim.max?value.slice(0,lim.max):value; }
+
 /* annotation readers */
 const fv  =(r,f)=>r[f+'@OData.Community.Display.V1.FormattedValue'];
 const lid =(r,f)=>r['_'+f+'_value'];
@@ -189,18 +246,16 @@ const CACHE={dept:[],func:[],role:[],section:[],process:[],kpi:[],entity:[],work
    rather than run through runtime discovery. "Group" is a special Region whose label (not a flag
    column) means the scope spans every Business Unit, so it never narrows the BU list. */
 const F_BU_REGION='cr603_region';
-function isGroupRegion(label){ return (label||'').trim().toLowerCase()==='group'; }
 /* Business Units re-fetch from the server every time the Region filter changes — never a
    client-side re-filter of an already-loaded list — scoped by _cr603_region_value eq. Falls back
-   to the full CACHE.bu list when no Region (or Group) is selected. */
+   to the full CACHE.bu list only for All regions. Group is a region like any other: it lists the
+   Business Units whose region is Group, so it never repeats All regions (Bug 84516). */
 let _buByRegion={key:undefined,rows:null};
 async function ensureBuForRegion(){
   const regionId=APP._suRegion;
-  const region=(CACHE.region||[]).find(r=>recId(r)===regionId);
-  const label=region?nameOf(T.region,region):'';
   const key=regionId||'';
   if(_buByRegion.key===key)return;
-  if(!regionId||isGroupRegion(label)){ _buByRegion={key,rows:null}; return; }
+  if(!regionId){ _buByRegion={key,rows:null}; return; }
   const rows=await L(T.bu,{select:PRIMARY[T.bu],filter:`_${F_BU_REGION}_value eq ${regionId}`,orderby:PRIMARY[T.bu]});
   // A newer Region pick may have landed while this request was in flight; its list wins.
   if((APP._suRegion||'')!==key)return;
@@ -211,13 +266,22 @@ async function ensureBuForRegion(){
 function buListForRegion(regionId){
   const all=CACHE.bu||[];
   if(!regionId) return all;
-  const region=(CACHE.region||[]).find(r=>recId(r)===regionId);
-  if(region&&isGroupRegion(nameOf(T.region,region))) return all;
   if(_buByRegion.key===regionId&&_buByRegion.rows) return _buByRegion.rows;
   if(!all.some(u=>lid(u,F_BU_REGION))) return all;
   return all.filter(u=>lid(u,F_BU_REGION)===regionId);
 }
 const buRegionOf=id=>{const u=(CACHE.bu||[]).find(x=>recId(x)===id);return u?(lid(u,F_BU_REGION)||''):'';};
+/* Business Unit <option>s. Business units in different regions can share a name, so when "All regions" or
+   Group lists them together, a repeated name gets its region added, e.g. "Andalusia Hospital (KSA)". */
+function buOptionsHtml(list,cur){
+  const key=u=>nameOf(T.bu,u).trim().toLowerCase();
+  const count={};list.forEach(u=>{count[key(u)]=(count[key(u)]||0)+1;});
+  return list.map(u=>{
+    const id=recId(u);let label=nameOf(T.bu,u);
+    if(count[key(u)]>1){const r=(CACHE.region||[]).find(x=>recId(x)===(lid(u,F_BU_REGION)||buRegionOf(id)));if(r)label+=' ('+nameOf(T.region,r)+')';}
+    return `<option value="${id}" ${cur===id?'selected':''}>${esc(label)}</option>`;
+  }).join('');
+}
 async function loadRefs(){
   if(!HAS)return;
   [CACHE.dept,CACHE.func,CACHE.role,CACHE.section,CACHE.process,CACHE.kpi,CACHE.entity,CACHE.workflow,CACHE.bu,CACHE.region]=await Promise.all([
@@ -226,7 +290,7 @@ async function loadRefs(){
     L(T.role,{select:PRIMARY[T.role],orderby:PRIMARY[T.role]}),
     L(T.section,{select:PRIMARY[T.section],orderby:PRIMARY[T.section]}),
     L(T.process,{select:`${PRIMARY[T.process]},${F.proc.code},${F.proc.cls},_${F.proc.dept}_value,_${F.proc.func}_value,_${F.proc.parent}_value,${F.proc.seq}`}),
-    L(T.kpi,{select:`${PID[T.kpi]},${PRIMARY[T.kpi]},${F.kpi.code},_${F.kpi.dept}_value`}),
+    L(T.kpi,{select:`${PID[T.kpi]},${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.rtype},_${F.kpi.dept}_value`}),
     L(T.entity,{select:`${F.ent.name},${F.ent.cat}`,orderby:F.ent.name}),
     L(T.workflow,{select:F.wf.name,orderby:F.wf.name}),
     L(T.bu,{select:`${PRIMARY[T.bu]},_${F_BU_REGION}_value`,orderby:PRIMARY[T.bu]}),
@@ -275,10 +339,11 @@ function kpiNoProcNote(deptId,funcId){
   const funcs=[...new Set(inDept.map(p=>refName(T.func,lid(p,F.proc.func))).filter(Boolean))];
   return `<div class="inline-note">No processes in <b>${scope}</b>. This department's ${inDept.length} process(es) belong to ${funcs.length?'<b>'+funcs.map(esc).join('</b>, <b>')+'</b>':'other functions'}. Change the Function at the top of the page, or add a process for this function on the <b>Processes</b> page.</div>`;
 }
-function procOptsFiltered(deptId,funcId,selected,onlyMains,excludeId){
+function procOptsFiltered(deptId,funcId,selected,onlyMains,excludeId,usedIds){
   return (CACHE.process||[]).filter(p=>{const pid=recId(p);
       if(selected&&pid===selected)return true;          // always keep the current selection visible
       if(excludeId&&pid===excludeId)return false;
+      if(usedIds&&usedIds.includes(pid))return false;   // already added (Bug 85515)
       if(onlyMains&&procIsSub(p))return false;
       if(deptId&&lid(p,F.proc.dept)!==deptId)return false;
       // A process with no Function set belongs to its whole department, so it is offered for every function in it.
@@ -367,13 +432,21 @@ function cmbPortal(){
 function cmbSync(sel,input){const o=sel.options[sel.selectedIndex];const blank=!o||o.value===''||o.value==null;input.value=blank?'':(o?o.text:'');if(input.parentNode)input.parentNode.classList.toggle('has-value',!blank);}
 function cmbHide(){if(_cmbPortal)_cmbPortal.style.display='none';_cmbActive=null;}
 function cmbBlankIndex(sel){for(let i=0;i<sel.options.length;i++)if(sel.options[i].value==='')return i;return -1;}
+/* An option with no text is never listed: it would only show as an empty row (Bug 84649).
+   A hidden option is one already picked in a paired combo (Bug 85515), so it is not listed or matched either. */
 function cmbRank(sel,q){
   const query=String(q||'').trim();
-  if(!query){const all=[];for(let i=0;i<sel.options.length;i++)all.push({i,s:1});return all;}
+  if(!query){const all=[];for(let i=0;i<sel.options.length;i++)if(sel.options[i].text.trim()&&!sel.options[i].hidden)all.push({i,s:1});return all;}
   const out=[];
-  for(let i=0;i<sel.options.length;i++){if(sel.options[i].value==='')continue;const s=fuzzyScore(sel.options[i].text,query);if(s>0)out.push({i,s});}
+  for(let i=0;i<sel.options.length;i++){if(sel.options[i].value===''||sel.options[i].hidden)continue;const s=fuzzyScore(sel.options[i].text,query);if(s>0)out.push({i,s});}
   out.sort((a,b)=>b.s-a.s||a.i-b.i);
   return out;
+}
+/* Two combos over the same list that must hold different values: what one holds is not offered by the other. */
+function keepDistinct(a,b){
+  const hide=(from,to)=>Array.prototype.forEach.call(to.options,o=>{o.hidden=!!from.value&&o.value===from.value;});
+  const sync=()=>{hide(a,b);hide(b,a);};
+  a.addEventListener('change',sync);b.addEventListener('change',sync);sync();
 }
 function cmbWinner(ranked){if(!ranked.length)return null;if(ranked.length===1)return ranked[0];const a=ranked[0],b=ranked[1];if(a.s>=b.s+30&&a.s>=b.s*1.2)return a;return null;}
 function cmbChoose(sel,input,index){
@@ -472,7 +545,7 @@ function buildCombo(sel){
 }
 let _enhBusy=false,_enhQ=false;
 function enhanceSelects(rootEl){if(_enhBusy)return;_enhBusy=true;try{const r=rootEl||document;const sels=r.querySelectorAll?r.querySelectorAll('select:not([data-enh])'):[];Array.prototype.forEach.call(sels,buildCombo);}catch(e){}finally{_enhBusy=false;}}
-function queueEnhance(){if(_enhQ)return;_enhQ=true;const run=function(){_enhQ=false;enhanceSelects(document);};(window.requestAnimationFrame||function(f){setTimeout(f,16);})(run);}
+function queueEnhance(){if(_enhQ)return;_enhQ=true;const run=function(){_enhQ=false;enhanceSelects(document);applyTextLimits();};(window.requestAnimationFrame||function(f){setTimeout(f,16);})(run);}
 function initSelectSearch(){try{enhanceSelects(document);const mo=new MutationObserver(function(muts){for(let i=0;i<muts.length;i++){if(muts[i].addedNodes&&muts[i].addedNodes.length){queueEnhance();break;}}});mo.observe(document.body,{childList:true,subtree:true});}catch(e){}}
 function cacheKey(entity){return entity===T.dept?'dept':entity===T.func?'func':entity===T.role?'role':entity===T.section?'section':entity===T.process?'process':entity===T.kpi?'kpi':entity===T.entity?'entity':entity===T.region?'region':entity===T.bu?'bu':'';}
 
@@ -495,10 +568,56 @@ let BUSY=false;
 async function once(btn,fn,...args){
   if(BUSY)return;
   BUSY=true; let label;
-  if(btn){label=btn.innerHTML;btn.disabled=true;btn.classList.add('loading');btn.innerHTML='<span class="spin"></span>'+(btn.textContent.trim()||'Working…');}
+  if(btn){label=btn.innerHTML;btn.disabled=true;btn.classList.add('busy');btn.innerHTML='<span class="spin"></span>'+(btn.textContent.trim()||'Working…');}
   try{ await fn(...args); }
   catch(e){ toast('Action failed',(e&&e.message)||'',true); }
-  finally{ BUSY=false; if(btn&&document.body.contains(btn)){btn.disabled=false;btn.classList.remove('loading');btn.innerHTML=label;} }
+  finally{ BUSY=false; if(btn&&document.body.contains(btn)){btn.disabled=false;btn.classList.remove('busy');btn.innerHTML=label;} }
+}
+/* A binding makes the driver KPI a child of the KPI. A KPI already below its new child would close a loop: the inverse
+   of an existing binding, or a longer chain back to the start (Bug 86188). */
+async function driverEdges(){
+  const rows=await rawList(T.driver,'$select='+rawSelectCols(T.driver,[],[F.drv.kpi,F.drv.driver]));
+  return rows.map(b=>({id:recId(b),kpi:lid(b,F.drv.kpi),driver:lid(b,F.drv.driver)}));
+}
+/* Everything a new or changed binding is checked against, read fresh: all bindings, and the ids of the Data records. */
+async function bindingState(){
+  const [edges,data]=await Promise.all([driverEdges(),rawList(T.kpi,'$select='+rawSelectCols(T.kpi,[],[])+'&$filter='+F.kpi.rtype+' eq '+REC_DATA)]);
+  return {edges,data:new Set(data.map(r=>recId(r).toLowerCase()))};
+}
+/* Only KPIs can be bound; a Data record is a raw figure, not a KPI (Bug 86207). The KPI Layer (Cause / Driver / Effect)
+   is for information and does not restrict bindings. */
+const DATA_TITLE='Only KPIs can be bound';
+const dataRefusal=name=>'"'+(name||'This record')+'" is a Data record, not a KPI, so it cannot be used in a binding';
+/* Why "driver" cannot be bound under "kpi", or '' when it can. ignoreId = the binding being changed. */
+function bindingLoop(edges,kpi,driver,ignoreId){
+  const key=v=>String(v||'').toLowerCase(),start=key(driver),goal=key(kpi);
+  if(start===goal) return 'A KPI cannot be a driver of itself';
+  const seen=new Set([start]),queue=[start];
+  while(queue.length){
+    const at=queue.shift();
+    for(const e of edges){
+      if(e.id===ignoreId||key(e.kpi)!==at) continue;
+      const child=key(e.driver);
+      if(child===goal){
+        const p='"'+(refName(T.kpi,kpi)||'This KPI')+'"',c='"'+(refName(T.kpi,driver)||'the other KPI')+'"';
+        return p+' is already '+(at===start?'a driver of ':'below ')+c+(at===start?'':' in the KPI hierarchy')+', so '+c+' cannot be a driver of '+p;
+      }
+      if(child&&!seen.has(child)){seen.add(child);queue.push(child);}
+    }
+  }
+  return '';
+}
+const LOOP_TITLE='Inverse binding not allowed';
+/* Why a binding cannot be saved, or null: the same two KPIs are already bound, whatever the impact or weight
+   (Bug 86193), or it would close a loop. ignoreId = the binding being changed. */
+function bindingRefusal({edges,data},kpi,driver,ignoreId){
+  const raw=[kpi,driver].find(x=>data.has(String(x||'').toLowerCase()));
+  if(raw) return {title:DATA_TITLE,msg:dataRefusal(refName(T.kpi,raw))};
+  const same=(a,b)=>String(a||'').toLowerCase()===String(b||'').toLowerCase();
+  if(edges.some(e=>e.id!==ignoreId&&same(e.kpi,kpi)&&same(e.driver,driver)))
+    return {title:'Binding already exists',msg:'"'+(refName(T.kpi,driver)||'This KPI')+'" is already a driver of "'+(refName(T.kpi,kpi)||'the other KPI')+'". Edit the existing binding instead'};
+  const loop=bindingLoop(edges,kpi,driver,ignoreId);
+  return loop?{title:LOOP_TITLE,msg:loop}:null;
 }
 /* CSV helpers (client-side only — no flows) */
 function csvCell(v){v=(v==null?'':String(v));return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}
@@ -624,6 +743,8 @@ const DRV_XLS_HEAD=()=>['driver id','KPI','KPI id','Driver KPI','Driver KPI id',
 // Record Type (cr18c_recordtype): 1 = KPI, 2 = Data. Records saved before the column existed count as KPI.
 const REC_KPI=1, REC_DATA=2;
 const kpiRecType=k=>+(k&&k[F.kpi.rtype])===REC_DATA?REC_DATA:REC_KPI;
+/* A Data record has no KPI Type or KPI Layer: they are locked, and cleared when a record becomes Data (Bug 86400). */
+const NO_TYPE_LAYER=()=>({[F.kpi.ktype]:null,[F.kpi.layer]:null});
 function KCOLS(){return [
   {h:'id',exp:k=>recId(k),key:true},
   {h:'KPI Code',exp:k=>k[F.kpi.code]||''},
@@ -761,17 +882,21 @@ async function importKpis(file){
       const p={};
       cols.forEach(c=>{const ci=kidx[c.h];if(ci<0)return;const v=String(row[ci]||'').trim();
         if(c.imp)c.imp(p,v);else if(c.impRef&&v){const rid=resolveRef(c.impRef.entity,v);if(rid)Object.assign(p,B(T.kpi,c.impRef.field,c.impRef.entity,rid));}});
+      // The sheet's Record Type decides, or the saved one when the sheet does not say.
+      const saved=id&&(CACHE.kpi||[]).find(k=>recId(k).toLowerCase()===id.toLowerCase());
+      if(kpiRecType(p[F.kpi.rtype]!=null?p:saved)===REC_DATA)Object.assign(p,NO_TYPE_LAYER());
       try{
         if(id&&/[0-9a-f-]{36}/i.test(id)){if(!Object.keys(p).length){skipped++;errors.push('KPI row '+rowNo+': nothing to update');}else{await U(T.kpi,id,p);updated++;}}
         else{if(!p[PRIMARY[T.kpi]]){skipped++;errors.push('KPI row '+rowNo+': no KPI Name — skipped');}
           else{if(p[F.kpi.status]==null)p[F.kpi.status]=1;if(p[F.kpi.phase]==null)p[F.kpi.phase]=1;
             const kid=await C(T.kpi,p);
-            try{const sv=await G(T.kpi,kid);const code=sv&&sv[F.kpi.code]?sv[F.kpi.code]:('KPI-'+kid.slice(0,6));const fn=lnm(sv||{},F.kpi.func)||'Fn';const cu={};cu[F.kpi.ctx]='KPI_Context_'+code+'_'+fn;await U(T.kpi,kid,cu);}catch(e){}
+            try{const sv=await G(T.kpi,kid);const code=sv&&sv[F.kpi.code]?sv[F.kpi.code]:('KPI-'+kid.slice(0,6));const fn=lnm(sv||{},F.kpi.func)||'Fn';const cu={};cu[F.kpi.ctx]=await fitGenerated(T.kpi,F.kpi.ctx,'KPI_Context_'+code+'_'+fn);await U(T.kpi,kid,cu);}catch(e){console.warn('KPI Context ID not set',kid,e);}
             created++;}}
       }catch(e){failed++;errors.push('KPI row '+rowNo+': '+((e&&e.message)||'error'));}
       await tick();
     }
     // Drivers
+    let state=null;
     for(let r=0;r<dData.length;r++){
       if(IMPORT_CANCEL)break;
       const row=dData[r],rowNo=r+2,g=h=>didx[h]>=0?String(row[didx[h]]||'').trim():'';
@@ -783,7 +908,12 @@ async function importKpis(file){
       const bid=g('driver id');
       try{
         if(bid&&/[0-9a-f-]{36}/i.test(bid)){await U(T.driver,bid,p);updated++;}
-        else{Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,target),B(T.driver,F.drv.driver,T.kpi,driver));await C(T.driver,p);created++;}
+        else{
+          state=state||await bindingState();
+          const no=bindingRefusal(state,target,driver);
+          if(no){skipped++;errors.push('Driver row '+rowNo+': '+no.msg+' — skipped');}
+          else{Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,target),B(T.driver,F.drv.driver,T.kpi,driver));const nid=await C(T.driver,p);state.edges.push({id:nid,kpi:target,driver});created++;}
+        }
       }catch(e){failed++;errors.push('Driver row '+rowNo+': '+((e&&e.message)||'error'));}
       await tick();
     }
@@ -802,10 +932,13 @@ function drawer(title,sub,bodyHtml,wide){closeOverlay();const o=document.createE
   o.innerHTML=`<div class="drawer ${wide?'wide':''}"><button class="drawer-close" data-x>✕</button><div class="drawer-head"><div class="eyebrow">BTM</div><h2>${esc(title)}</h2><p>${esc(sub||'')}</p></div><div id="drawer-body">${bodyHtml}</div></div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.closest('[data-x]'))closeOverlay();});document.body.appendChild(o);return o;}
 function selOpts(map,val){return optList(map).map(o=>`<option value="${o.v}" ${+val===o.v?'selected':''}>${esc(o.l)}</option>`).join('');}
-function refOpts(entity,val){return (CACHE[cacheKey(entity)]||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${val===id?'selected':''}>${esc(nameOf(entity,r))}</option>`;}).join('');}
-/* Driver KPI options limited to the same department (and excluding the KPI being edited) */
-function kpiDriverOpts(deptId,selected,excludeId){
-  return (CACHE.kpi||[]).filter(k=>{const id=recId(k);if(excludeId&&id===excludeId)return false;return !deptId||lid(k,F.kpi.dept)===deptId;})
+/* Reference records saved without a name sort first, so they showed as an empty row and became the default of a
+   required field (Bug 84649). They are not offered, except the one a record already uses, so a save keeps it. */
+const offerable=(entity,val)=>r=>!!nameOf(entity,r).trim()||(!!val&&recId(r)===val);
+function refOpts(entity,val){return (CACHE[cacheKey(entity)]||[]).filter(offerable(entity,val)).map(r=>{const id=recId(r);return `<option value="${id}" ${val===id?'selected':''}>${esc(nameOf(entity,r))}</option>`;}).join('');}
+/* Driver KPI options limited to the same department (and excluding Data records, the KPI being edited and the drivers already added) */
+function kpiDriverOpts(deptId,selected,excludeId,usedIds){
+  return (CACHE.kpi||[]).filter(k=>{const id=recId(k);if(kpiRecType(k)===REC_DATA)return false;if(excludeId&&id===excludeId)return false;if(usedIds&&usedIds.includes(id))return false;return !deptId||lid(k,F.kpi.dept)===deptId;})
     .map(k=>{const id=recId(k);return `<option value="${id}" ${selected===id?'selected':''}>${esc(nameOf(T.kpi,k))}</option>`;}).join('');
 }
 function statusBadge(label){const teal=['Active','HRBP Approved','Approved','Applied','Measurement Active'];const amber=['Under Redesign','Pending BI Review','Pending Dept Head Approval','Dept Head Approved','Draft','Submitted'];const red=['Retired','Archived','Rejected'];
@@ -940,7 +1073,7 @@ function shell(active){
   const nav=NAV.map(g=>`<div class="side-group"><div class="side-group-label">${esc(g.group)}</div>`+g.items.map(it=>`<button type="button" class="side-item${it.id===active?' is-current':''}"${it.id===active?' aria-current="page"':''} onclick="go('${it.route}')"><span class="side-item-icon">${ICO[it.id]||''}</span><span class="side-item-label">${esc(it.label)}</span></button>`).join('')+`</div>`).join('');
   const regionSel=`<select id="ctxRegion" onchange="setSuRegion(this.value)"><option value="">All regions</option>${(CACHE.region||[]).map(r=>{const id=recId(r);return `<option value="${id}" ${APP._suRegion===id?'selected':''}>${esc(nameOf(T.region,r))}</option>`;}).join('')}</select>`;
   const buOptsList=buListForRegion(APP._suRegion||'');
-  const buSel=`<select id="ctxBu" onchange="setSuBu(this.value)"><option value="">All business units</option>${buOptsList.map(u=>{const id=recId(u);return `<option value="${id}" ${APP._suBu===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('')}</select>`;
+  const buSel=`<select id="ctxBu" onchange="setSuBu(this.value)"><option value="">All business units</option>${buOptionsHtml(buOptsList,APP._suBu||'')}</select>`;
   const scope=PAGE_SCOPE[active]||{};
   // Always offer All departments so Backspace (and the × button) can return to the default.
   const deptSel=`<select id="ctxDept" onchange="setCtx('dept',this.value)"><option value="">All departments</option>${refOpts(T.dept,APP.ctx.dept)}</select>`;
@@ -965,9 +1098,8 @@ function shell(active){
 function setCtx(k,v){
   APP.ctx[k]=v;
   if(k==='dept'){
+    // Picking a Department never fills in a Function: it stays on All functions until the user picks one (Bug 84526).
     APP.ctx.func='';
-    // A Setup screen still opens a newly picked Department on its first Function; × on Function then clears it.
-    if(v&&(PAGE_SCOPE[_activeNav]||{}).required){const f=(CACHE.func||[]).find(x=>lid(x,F.funcDept)===v);if(f)APP.ctx.func=recId(f);}
   }
   // A Function belongs to exactly one Department, so picking it first fills that Department in.
   if(k==='func'&&v&&!APP.ctx.dept){const f=(CACHE.func||[]).find(x=>recId(x)===v);if(f&&lid(f,F.funcDept))APP.ctx.dept=lid(f,F.funcDept);}
@@ -1061,17 +1193,17 @@ function refreshProcParent(){
   ssHide('f_parent');
 }
 function funcDeptOf(funcId){const f=funcId&&(CACHE.func||[]).find(x=>recId(x)===funcId);return f?(lid(f,F.funcDept)||''):'';}
-function firstDeptWithFuncs(){const d=(CACHE.dept||[]).find(x=>(CACHE.func||[]).some(f=>lid(f,F.funcDept)===recId(x)))||(CACHE.dept||[])[0];return d?recId(d):'';}
+function firstDeptWithFuncs(){const depts=(CACHE.dept||[]).filter(offerable(T.dept));const d=depts.find(x=>(CACHE.func||[]).some(f=>lid(f,F.funcDept)===recId(x)))||depts[0];return d?recId(d):'';}
 /* Functions filtered to the chosen Department (keeps the current value visible) */
 function procFuncOpts(deptId,selected){
-  return (CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId||recId(f)===selected)
+  return (CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId||recId(f)===selected).filter(offerable(T.func,selected))
     .map(f=>{const id=recId(f);return `<option value="${id}" ${selected===id?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('');
 }
 function refreshProcFunc(){
   const dd=document.getElementById('f_dept');const deptId=dd?dd.value:'';
   let ff=document.getElementById('f_func');if(!ff)return;
   const cur=ff.value;
-  const opts=(CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId);
+  const opts=(CACHE.func||[]).filter(f=>!deptId||lid(f,F.funcDept)===deptId).filter(offerable(T.func,cur));
   const keep=opts.some(f=>recId(f)===cur)?cur:'';                 // reset if the old function isn't in the new department
   ff.innerHTML=opts.map(f=>{const fid=recId(f);return `<option value="${fid}" ${keep===fid?'selected':''}>${esc(nameOf(T.func,f))}</option>`;}).join('');
   ff.removeAttribute('data-enh');ff.style.display='';
@@ -1080,9 +1212,15 @@ function refreshProcFunc(){
   enhanceSelects(ff.parentNode);                                                    // re-wrap with the new option set
   refreshProcParent();
 }
+/* A Process Name holds letters (any language, so Arabic works too) and spaces only (Bug 84606). */
+const PROC_NAME_RE=/^[\p{L}\p{M}\s]+$/u;
 async function saveProcess(id){
   const v=k=>{const e=document.getElementById(k);return e?e.value:'';};
-  if(!v('f_name').trim()){toast('Name required','',true);return;}
+  const name=v('f_name').trim();
+  if(!name){toast('Name required','',true);return;}
+  // A name saved before this rule existed stays valid until it is changed, so the other fields remain editable.
+  const current=id?(CACHE.process||[]).find(p=>recId(p)===id):null;
+  if(!PROC_NAME_RE.test(name)&&!(current&&nameOf(T.process,current).trim()===name)){toast('Invalid Process Name','Use letters and spaces only — numbers and special characters are not allowed',true);return;}
   const cls=+v('f_class'),funcId=v('f_func'),parentId=v('f_parent'),seqRaw=v('f_seq');
   if(seqRaw===''||seqRaw==null){toast('Sequence required','Enter the order of this process within its function',true);return;}
   const seq=+seqRaw;
@@ -1096,7 +1234,7 @@ async function saveProcess(id){
     if(cls===620930001)return procIsSub(p)&&lid(p,F.proc.parent)===parentId;
     return !procIsSub(p)&&lid(p,F.proc.func)===funcId;});
   if(dup){toast('Sequence already used',cls===620930001?'Another sub-process under this main already uses this sequence':'Another main process in this function already uses this sequence',true);return;}
-  const data={};data[PRIMARY[T.process]]=v('f_name').trim();
+  const data={};data[PRIMARY[T.process]]=name;
   data[F.proc.cls]=cls;data[F.proc.sector]=+v('f_sector');data[F.proc.pct]=+v('f_pct');
   data[F.proc.status]=+v('f_status');data[F.proc.desc]=v('f_desc');data[F.proc.seq]=seq;
   Object.assign(data,B(T.process,F.proc.dept,T.dept,v('f_dept')),B(T.process,F.proc.func,T.func,funcId),B(T.process,F.proc.role,T.role,v('f_role')));
@@ -1394,7 +1532,7 @@ async function viewKpiHierarchy(){
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     // Same inclusive Region rule as the catalogue list: a KPI with no Region belongs to every Region.
     if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
+    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.rtype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
     const [all,drv]=await Promise.all([
       L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
@@ -1564,6 +1702,11 @@ function hierMove(x,xKey,mode,y,yKey){
     if(ey)link(ey.parent,x,ey);
     link(x,y,ex&&edges.includes(ex)?ex:null);
   }
+  // Links the move added or changed may only join KPIs; links that were already there are left alone (Bug 86207).
+  const was=new Map(JSON.parse(before).map(e=>[e.key,e]));
+  const changed=edges.filter(e=>{const o=was.get(e.key);return !o||o.parent!==e.parent||o.child!==e.child;});
+  const raw=changed.flatMap(e=>[e.parent,e.child]).find(k=>kpiRecType(_hier.byId.get(k))===REC_DATA);
+  if(raw){_hier.edges=JSON.parse(before);toast(DATA_TITLE,dataRefusal(name(raw)),true);return;}
   if(hierHasCycle()){_hier.edges=JSON.parse(before);toast('Not moved','That move would make a loop in the hierarchy',true);return;}
   if(JSON.stringify(_hier.edges)===before)return;
   _hier.history.push(before);
@@ -1772,7 +1915,7 @@ function kpiBuilder(){
     <div class="inline-note">Department &amp; Function are inherited from the context bar and locked. Sector is derived automatically.</div>`;
   else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>${kpiNoProcNote(kdept,kfunc)}`
     + relatedSection('paths','Process Paths',['Type','Process','Seq'],d.__paths.map(p=>[CH.pathType[p.type]||'—',p.processName||refName(T.process,p.process),p.seq]),
-      `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,'')}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
+      `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,'',d.__paths.map(p=>p.process))}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
   else if(step===4) f=`<div class="form-grid">
     ${isData?'':`<div class="field wide"><span>KPI Formula (business expression) ${M}</span><textarea id="k_formula" placeholder="e.g. Booked Patients / Total Leads × 100">${esc(g(F.kpi.formula,'')||'')}</textarea></div>`}
     <div class="field"><span>Unit of Measure ${M}</span><select id="k_unit" onchange="rebuildKpi()">${selOpts(CH.unit,g(F.kpi.unit,1))}</select></div>
@@ -1793,7 +1936,7 @@ function kpiBuilder(){
     <div class="field"><span>Data Owner</span><select id="k_dataowner"><option value="">—</option>${refOpts(T.role,d.__dataowner||'')}</select></div></div>
     <div class="inline-note">RACI role assignments are optional.</div>`;
   else if(step===7) f=relatedSection('drivers','Driver Bindings',['Driver KPI','Impact','Weight',...(SHOW_INV_ORDER?['Order']:[])],d.__drivers.map(x=>[x.driverName||refName(T.kpi,x.driver),CH.impactDir[x.dir]||'',(x.weight!=null?x.weight+'%':''),...(SHOW_INV_ORDER?[x.order]:[])]),
-      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting)}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight %" style="max-width:100px">${SHOW_INV_ORDER?'<input id="dr_order" type="number" placeholder="Order" style="max-width:80px">':''}<input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="addDriver()">Add</button>`);
+      `<select id="dr_kpi"><option value="">Driver KPI (same dept)…</option>${kpiDriverOpts(kdept,'',APP._kediting,d.__drivers.map(x=>x.driver))}</select><select id="dr_dir">${selOpts(CH.impactDir,1)}</select><input id="dr_weight" type="number" placeholder="Weight % (optional)" style="max-width:150px">${SHOW_INV_ORDER?'<input id="dr_order" type="number" placeholder="Order" style="max-width:80px">':''}<input id="dr_desc" placeholder="Relationship (optional)" style="max-width:180px"><button class="btn sm primary" onclick="once(this,addDriver)">Add</button>`);
   else f=relatedSection('cross','Cross-Function Contributors',['Role','Function','Contribution'],d.__cross.map(x=>[x.roleName||refName(T.role,x.role),x.funcName||refName(T.func,x.func),x.type||'—']),
       `<select id="cf_role"><option value="">Role…</option>${refOpts(T.role,'')}</select><select id="cf_func"><option value="">Contributing function…</option>${refOpts(T.func,'')}</select><input id="cf_type" placeholder="How they contribute" style="max-width:180px"><button class="btn sm primary" onclick="addCross()">Add</button>`);
   drawer(id?('Edit KPI \u2014 '+(g(PRIMARY[T.kpi],'')||'')):'New KPI','Department & Function inherited from the context bar. Add related records on any tab — no need to save first.',
@@ -1818,11 +1961,18 @@ function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Proces
   if(APP._kdraft.__paths.some(x=>+x.seq===+seq)){toast('Sequence already used','Another path on this KPI already uses this sequence',true);return;}
   APP._kdraft.__paths.push({type:+gv('pa_type'),process:proc,processName:refName(T.process,proc),seq:+seq});rebuildKpi();}
 function addRule(){collectKpi();const name=gv('ru_name').trim();if(!name){toast('Rule name required','',true);return;}if(!gv('ru_val')){toast('Threshold value required','',true);return;}if(!gv('ru_dur').trim()){toast('Duration required','',true);return;}if(!gv('ru_due')){toast('Due days required','',true);return;}APP._kdraft.__rules.push({name,op:+gv('ru_op'),val:+gv('ru_val'),dur:gv('ru_dur'),action:+gv('ru_action'),owner:gv('ru_owner'),due:+gv('ru_due'),appr:document.getElementById('ru_appr').checked});rebuildKpi();}
-function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(!gv('dr_weight')){toast('Weight required','',true);return;}if(SHOW_INV_ORDER&&!gv('dr_order')){toast('Investigation order required','',true);return;}
+async function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(SHOW_INV_ORDER&&!gv('dr_order')){toast('Investigation order required','',true);return;}
   const ord=SHOW_INV_ORDER?+gv('dr_order'):undefined;
   if(APP._kdraft.__drivers.some(x=>x.driver===dk)){toast('Driver already added','This KPI is already bound as a driver',true);return;}
   if(SHOW_INV_ORDER&&APP._kdraft.__drivers.some(x=>+x.order===ord)){toast('Order already used','Another driver on this KPI already uses this investigation order',true);return;}
-  APP._kdraft.__drivers.push({driver:dk,driverName:refName(T.kpi,dk),dir:+gv('dr_dir'),weight:+gv('dr_weight'),order:ord,desc:gv('dr_desc')});rebuildKpi();}
+  const item={driver:dk,driverName:refName(T.kpi,dk),dir:+gv('dr_dir'),weight:gv('dr_weight')===''?null:+gv('dr_weight'),order:ord,desc:gv('dr_desc')};
+  const draft=APP._kdraft,state=await bindingState();
+  if(APP._kdraft!==draft)return;   // the form was closed or reopened meanwhile
+  if(state.data.has(dk.toLowerCase())){toast(DATA_TITLE,dataRefusal(item.driverName),true);return;}
+  // A new KPI is not below anything yet, so only an existing one can close a loop.
+  const loop=APP._kediting?bindingLoop(state.edges,APP._kediting,dk):'';
+  if(loop){toast(LOOP_TITLE,loop,true);return;}
+  APP._kdraft.__drivers.push(item);rebuildKpi();}
 function addCross(){collectKpi();const fn=gv('cf_func');if(!fn){toast('Contributing function required','',true);return;}APP._kdraft.__cross.push({role:gv('cf_role'),roleName:refName(T.role,gv('cf_role')),func:fn,funcName:refName(T.func,fn),type:gv('cf_type')});rebuildKpi();}
 
 function collectKpi(){
@@ -1837,6 +1987,13 @@ function collectKpi(){
 }
 function rebuildKpi(){collectKpi();kpiBuilder();}
 function gotoReqTab(idk){APP._kstep=reqTabOf[idk]||1;rebuildKpi();setTimeout(()=>{const e=document.getElementById(idk);if(e)e.focus();},60);}
+/* A save that fails part-way removes what it had already created, newest first, so "Save failed" means nothing new
+   was stored and saving again makes no duplicates (Bug 85585). A record that cannot be removed is marked as saved. */
+async function undoCreated(created){
+  let left=0;
+  for(const c of created.slice().reverse()){try{await D(c.ent,c.id);}catch(e){left++;c.keep(c.id);console.error('undo create',c.ent,c.id,e);}}
+  return left;
+}
 async function saveKpi(){
   collectKpi();const d=APP._kdraft;const id=APP._kediting||'';
   // mandatory validation (role lookups excluded by design)
@@ -1865,21 +2022,31 @@ async function saveKpi(){
   if(d.__aowner)Object.assign(payload,B(T.kpi,F.kpi.aowner,T.role,d.__aowner));
   if(d.__eowner)Object.assign(payload,B(T.kpi,F.kpi.eowner,T.role,d.__eowner));
   if(d.__dataowner)Object.assign(payload,B(T.kpi,F.kpi.dataowner,T.role,d.__dataowner));
+  // Check every record this save will write before writing the first one, so a too-long value never
+  // leaves the KPI saved with its related records missing (Bug 85585).
+  const staged=[[T.kpi,payload],
+    ...(+d[F.kpi.rtype]!==REC_DATA?d.__drivers.filter(x=>!x.__id&&x.desc).map(x=>[T.driver,{[F.drv.desc]:x.desc}]):[]),
+    ...d.__cross.filter(x=>!x.__id&&x.type).map(x=>[T.crossfn,{[F.cf.type]:x.type}]),
+    ...(SHOW_THRESHOLDS?d.__rules.filter(x=>!x.__id).map(x=>[T.rule,{[F.rul.name]:x.name,[F.rul.dur]:x.dur}]):[])];
+  for(const [ent,rec] of staged){ const msg=await textTooLong(ent,rec); if(msg){ toast('Text too long',msg,true); return; } }
+  const created=[];let updated=false;
+  const addRelated=async(ent,rec,item)=>{const rid=await C(ent,rec);created.push({ent,id:rid,keep:v=>{item.__id=v;}});};
   try{
     let kid=id;
-    if(id)await U(T.kpi,id,payload); else kid=await C(T.kpi,payload);
+    if(id){await U(T.kpi,id,payload);updated=true;}
+    else{kid=await C(T.kpi,payload);created.push({ent:T.kpi,id:kid,keep:v=>{APP._kediting=v;}});}
     // KPI Context ID (client-side, no flow)
     const saved=await G(T.kpi,kid);
     const code=saved&&saved[F.kpi.code]?saved[F.kpi.code]:('KPI-'+kid.slice(0,6));
     const fname=lnm(saved||{},F.kpi.func)||refName(T.func,funcId)||'Fn';
-    const ctxId='KPI_Context_'+code+'_'+fname;
+    const ctxId=await fitGenerated(T.kpi,F.kpi.ctx,'KPI_Context_'+code+'_'+fname);
     if(!saved||saved[F.kpi.ctx]!==ctxId){const cu={};cu[F.kpi.ctx]=ctxId;await U(T.kpi,kid,cu);}
     // create the staged related records (skip those already saved)
-    for(const p of d.__paths) if(!p.__id){const r={};r[F.path.type]=p.type;r[F.path.seq]=p.seq;Object.assign(r,B(T.path,F.path.kpi,T.kpi,kid),B(T.path,F.path.process,T.process,p.process));await C(T.path,r);}
+    for(const p of d.__paths) if(!p.__id){const r={};r[F.path.type]=p.type;r[F.path.seq]=p.seq;Object.assign(r,B(T.path,F.path.kpi,T.kpi,kid),B(T.path,F.path.process,T.process,p.process));await addRelated(T.path,r,p);}
     // Data records take no driver bindings: bindings staged before switching to Data are not created.
-    if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;r[F.drv.weight]=x.weight;if(x.order!=null)r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await C(T.driver,r);}
-    for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await C(T.crossfn,r);}
-    if(SHOW_THRESHOLDS)for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await C(T.rule,r);}
+    if(+d[F.kpi.rtype]!==REC_DATA) for(const x of d.__drivers) if(!x.__id){const r={};r[F.drv.dir]=x.dir;if(x.weight!=null)r[F.drv.weight]=x.weight;if(x.order!=null)r[F.drv.order]=x.order;if(x.desc)r[F.drv.desc]=x.desc;Object.assign(r,B(T.driver,F.drv.kpi,T.kpi,kid),B(T.driver,F.drv.driver,T.kpi,x.driver));await addRelated(T.driver,r,x);}
+    for(const x of d.__cross) if(!x.__id){const r={};if(x.type)r[F.cf.type]=x.type;Object.assign(r,B(T.crossfn,F.cf.kpi,T.kpi,kid),B(T.crossfn,F.cf.func,T.func,x.func));if(x.role)Object.assign(r,B(T.crossfn,F.cf.role,T.role,x.role));await addRelated(T.crossfn,r,x);}
+    if(SHOW_THRESHOLDS)for(const x of d.__rules) if(!x.__id){const r={};r[F.rul.name]=x.name;r[F.rul.op]=x.op;r[F.rul.val]=x.val;r[F.rul.dur]=x.dur;r[F.rul.action]=x.action;r[F.rul.due]=x.due;r[F.rul.appr]=!!x.appr;Object.assign(r,B(T.rule,F.rul.kpi,T.kpi,kid));if(x.owner)Object.assign(r,B(T.rule,F.rul.owner,T.role,x.owner));await addRelated(T.rule,r,x);}
     // delete related records the user removed from the form
     const _del=[['__crossDel',T.crossfn],['__driversDel',T.driver],['__pathsDel',T.path],...(SHOW_THRESHOLDS?[['__rulesDel',T.rule]]:[])];
     let delFailed=0;
@@ -1888,7 +2055,13 @@ async function saveKpi(){
     toast(id?'Saved':'Draft saved','KPI '+(id?'updated':'created')+' with related records');closeOverlay();await loadRefs();
     if(delFailed)toast('Some removals failed',delFailed+' related record(s) could not be deleted — open the KPI and remove them again',true);
     render();
-  }catch(e){toast('Save failed',(e&&e.message),true);}
+  }catch(e){
+    const left=await undoCreated(created);
+    const note=left?' Part of this KPI was saved and could not be removed; fix the problem and save again to complete it.'
+      :updated?' The KPI fields were saved, but its new related records were not.':'';
+    toast('Save failed',((e&&e.message)||'')+note,true);
+    if(left)rebuildKpi();
+  }
 }
 
 /* ============================================================================
@@ -1897,7 +2070,7 @@ async function saveKpi(){
    flat lookups — a KPI links to Region via strategy_region and to Business Unit via the OOB
    owningbusinessunit field. Department + Function reuse the same APP.ctx used by the rest of the app.
    ============================================================================ */
-/* A Setup screen opens on the first Department. Once that default is applied, an explicit
+/* A Setup screen opens on the first Department, with All functions. Once that default is applied, an explicit
    clear (Backspace or ×) stays on All departments — it must not be filled back in. */
 function ensureSetupScope(){
   if(!(PAGE_SCOPE[_activeNav]||{}).required) return;
@@ -1908,11 +2081,9 @@ function ensureSetupScope(){
   }
   if(APP.ctx.dept){
     const funcs=(CACHE.func||[]).filter(f=>lid(f,F.funcDept)===APP.ctx.dept);
-    // The first Function is only filled in on the first visit; after that an empty Function means
-    // the user chose All functions. A Function from another Department is always replaced.
-    const firstVisit=!(bucket&&bucket.pinned);
-    const invalid=APP.ctx.func&&!funcs.some(f=>recId(f)===APP.ctx.func);
-    if(invalid||(firstVisit&&!APP.ctx.func)) APP.ctx.func=funcs[0]?recId(funcs[0]):'';
+    // Function is never filled in automatically (Bug 84526): it stays on All functions until the user
+    // picks one. A saved Function that does not belong to the Department is cleared.
+    if(APP.ctx.func&&!funcs.some(f=>recId(f)===APP.ctx.func)) APP.ctx.func='';
   }
   if(bucket) bucket.pinned=true;
   persistScope(_activeNav);
@@ -1922,7 +2093,7 @@ function refillBuSelect(regionId){
   const sel=document.getElementById('ctxBu'); if(!sel)return;
   const list=buListForRegion(regionId);
   const cur=APP._suBu||'';
-  sel.innerHTML='<option value="">All business units</option>'+list.map(u=>{const id=recId(u);return `<option value="${id}" ${cur===id?'selected':''}>${esc(nameOf(T.bu,u))}</option>`;}).join('');
+  sel.innerHTML='<option value="">All business units</option>'+buOptionsHtml(list,cur);
   sel.removeAttribute('data-enh'); sel.style.display='';
   const wrap=sel.closest&&sel.closest('.cmb');
   if(wrap&&wrap.parentNode){wrap.parentNode.insertBefore(sel,wrap);wrap.remove();}
@@ -2041,7 +2212,7 @@ function orgKpiModal(){
   o.innerHTML=`<div class="modal">
     <h2>New Org KPI</h2>
     <div class="field"><span>Type <b>*</b></span><select id="ok_type" onchange="orgKpiTypeChanged()"><option value="output">Org Output</option><option value="outcome">Org Outcome</option></select></div>
-    <div class="field"><span>Name <b>*</b></span><input id="ok_name" maxlength="200" placeholder="Name"></div>
+    <div class="field"><span>Name <b>*</b></span><input id="ok_name" placeholder="Name"></div>
     <div class="field" id="ok_region_row"><span>Region</span><select id="ok_region"><option value="">Select...</option>${(CACHE.region||[]).map(r=>`<option value="${recId(r)}" ${APP._suRegion===recId(r)?'selected':''}>${esc(nameOf(T.region,r))}</option>`).join('')}</select></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
@@ -2056,11 +2227,20 @@ function orgKpiTypeChanged(){
   const row=document.getElementById('ok_region_row');
   if(row)row.style.display=gv('ok_type')==='output'?'block':'none';
 }
+/* Names that differ only in letter case or spacing count as the same name. */
+const nameKey=s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+/* The Org Output / Outcome that already has this name, read fresh so one added by another user counts (Bug 85968). */
+async function orgKpiNamed(ent,name){
+  const rows=await rawList(ent,'$select='+rawSelectCols(ent,[],[]));
+  return rows.find(r=>nameKey(nameOf(ent,r))===nameKey(name));
+}
 async function orgKpiCreate(){
   const type=gv('ok_type'),name=gv('ok_name').trim();
   if(!name){toast('Name required','Enter the Org KPI name',true);return;}
   const ent=type==='outcome'?T.orgoutcome:T.orgoutput;
   try{
+    const same=await orgKpiNamed(ent,name);
+    if(same){toast('Name already used','An '+(type==='outcome'?'Org Outcome':'Org Output')+' named "'+nameOf(ent,same)+'" already exists. Enter a different name',true);return;}
     await ensureOrgLinkMeta();   // populates LOOKUP[T.orgoutput][T.region] from real metadata — 'pm_region' was a guess and wasn't the real field/nav-property name
     const payload={[PRIMARY[ent]]:name};
     const regionId=gv('ok_region');
@@ -2090,9 +2270,9 @@ function setupKpiTableHtml(){
   const collapsed=APP._kcCollapsed||(APP._kcCollapsed=new Set());
   // Parent → Child tree from the driver bindings, in KPI type order.
   const kpiCell=n=>{
-    const k=n.k,id=recId(k),tcls=kpiTreeTypeClass(k[F.kpi.ktype]);
+    const k=n.k,id=recId(k),data=kpiRecType(k)===REC_DATA,tcls=kpiTreeTypeClass(data?null:k[F.kpi.ktype]);
     const expander=n.childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();setupKcToggle('${id}')" aria-label="${n.collapsed?'Expand':'Collapse'}">${n.collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
-    return `<td class="kc-tree-cell"><div class="kc-tree ${tcls}" style="--kpi-depth:${n.depth*28}px">${expander}${n.childCount?`<span class="kpitree-child-count" title="Child KPIs">${n.childCount}</span>`:''}<span class="kpitree-badge ${tcls}">${esc(CH.kpiType[k[F.kpi.ktype]]||'Unspecified')}</span><div class="kpitree-info"><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</div></div></td>`;
+    return `<td class="kc-tree-cell"><div class="kc-tree ${tcls}" style="--kpi-depth:${n.depth*28}px">${expander}${n.childCount?`<span class="kpitree-child-count" title="Child KPIs">${n.childCount}</span>`:''}<span class="kpitree-badge ${tcls}">${data?'Data':esc(CH.kpiType[k[F.kpi.ktype]]||'Unspecified')}</span><div class="kpitree-info"><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</div></div></td>`;
   };
   const trs=kpiForest(rows,_kcatCache.drv,collapsed).map(n=>{
     const k=n.k,id=recId(k),kDept=lid(k,F.kpi.dept);
@@ -2100,6 +2280,8 @@ function setupKpiTableHtml(){
     // An unset value gets a "— not set —" option; without it the browser shows the first choice as if it were saved.
     const unset=v=>(v==null||v==='')?'<option value="" selected>— not set —</option>':'';
     const choiceOpts=(map,v)=>unset(v)+optList(map).map(o=>`<option value="${o.v}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
+    // KPI Type and KPI Layer do not apply to a Data record, so they stay locked even while its row is edited (Bug 86400).
+    const isData=kpiRecType(k)===REC_DATA,notUsed='<span class="kc-unset" title="Not used for Data records">—</span>';
     const typeOpts=choiceOpts(CH.kpiType,k[F.kpi.ktype]);
     const aggOpts=choiceOpts(CH.aggRule,k[F.kpi.agg]);
     const layerOpts=choiceOpts(CH.kpiLayer,k[F.kpi.layer]);
@@ -2115,9 +2297,9 @@ function setupKpiTableHtml(){
       return `<tr class="kc-locked${lvl}">
       ${kpiCell(n)}
       <td>${recTypePill(k)}</td>
-      <td>${txt(CH.kpiType[k[F.kpi.ktype]])}</td>
+      <td>${isData?notUsed:txt(CH.kpiType[k[F.kpi.ktype]])}</td>
       <td>${txt(CH.aggRule[k[F.kpi.agg]])}</td>
-      <td>${txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
+      <td>${isData?notUsed:txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
       <td>${txt(refName(T.func,lid(k,F.kpi.func)))}</td>
       <td>${txt(procRec?nameOf(T.process,procRec)+' · '+(procIsSub(procRec)?'Sub':'Main'):'')}</td>
       <td class="row-actions"><button class="btn sm" onclick="go('#/setup/kpis/${id}')">View</button><button class="btn sm" onclick="setupKcEdit('${id}')">Edit</button></td>
@@ -2126,9 +2308,9 @@ function setupKpiTableHtml(){
     return `<tr class="kc-editing${lvl}">
       ${kpiCell(n)}
       <td><select onchange="setupKcSetChoice('${id}','rtype',this.value)">${choiceOpts(CH.recordType,kpiRecType(k))}</select></td>
-      <td><select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select></td>
+      <td>${isData?notUsed:`<select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select>`}</td>
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
-      <td><select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select></td>
+      <td>${isData?notUsed:`<select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select>`}</td>
       <td><select onchange="setupKcSetLookup('${id}','func','${T.func}',this.value)">${funcOpts}</select></td>
       <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts?unset(lid(k,F.kpi.process))+procOpts:'<option value="">No process in this department</option>'}</select></td>
       <td class="row-actions"><button class="btn sm primary" onclick="setupKcEdit('')">Done</button><button class="btn sm" onclick="editKpi('${id}')" title="Open the KPI builder with every field">All fields</button></td>
@@ -2156,10 +2338,11 @@ function setupKcEdit(id){
 }
 async function setupKcSetChoice(id,fieldKey,val){
   if(val==='')return;
-  const field=F.kpi[fieldKey];
+  const patch={[F.kpi[fieldKey]]:+val};
+  if(fieldKey==='rtype'&&+val===REC_DATA)Object.assign(patch,NO_TYPE_LAYER());
   try{
-    await U(T.kpi,id,{[field]:+val});
-    const row=(_kcatCache.rows||[]).find(k=>recId(k)===id);if(row)row[field]=+val;
+    await U(T.kpi,id,patch);
+    const row=(_kcatCache.rows||[]).find(k=>recId(k)===id);if(row)Object.assign(row,patch);
     toast('Saved','KPI updated');
   }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
   const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();
@@ -2190,14 +2373,14 @@ async function viewSetupBindings(){
     loading();
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     const [kpis,bindings]=await Promise.all([
-      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.layer}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
+      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.layer},${F.kpi.rtype}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
     ]);
     if(_bindCache.gen!==gen)return;
     _bindCache.kpis=kpis;_bindCache.bindings=bindings;memoRemember(_bindCache,key);
   }
   if(_bindCache.gen!==gen)return;
-  const body=`<div class="inline-note">Bind Cause → Driver → Effect within this function. These bindings power the KPI Hierarchy view and tell downstream models which KPI affects which.</div>
+  const body=`<div class="inline-note">Bind Cause → Driver → Effect within this function. These bindings power the KPI Hierarchy view and tell downstream models which KPI affects which. Data records are not KPIs, so they cannot be bound.</div>
     <div class="section-toolbar"><h2>Bindings — ${esc(deptNameOf(APP.ctx.dept))} · ${esc(refName(T.func,APP.ctx.func)||'All functions')}</h2></div>
     <div id="setup-bind-body">${setupBindingsHtml()}</div>`;
   $('#view').innerHTML=pageHead('1 · Setup','Driver Bindings','Cause → Driver → Effect within a function.',`<button class="btn primary" onclick="setupBindAddModal()">+ Add Binding</button>`)+body;
@@ -2205,14 +2388,15 @@ async function viewSetupBindings(){
 function setupBindingsHtml(){
   const kpis=_bindCache.kpis||[];
   const idSet=new Set(kpis.map(recId));
-  const opt=sel=>kpis.map(k=>{const id=recId(k);return `<option value="${id}" ${id===sel?'selected':''}>${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`;}).join('');
+  // A KPI cannot drive itself, so each side leaves out the KPI picked on the other side (Bug 85515), and Data records.
+  const opt=(sel,other)=>kpis.filter(k=>recId(k)===sel||(recId(k)!==other&&kpiRecType(k)!==REC_DATA)).map(k=>{const id=recId(k);return `<option value="${id}" ${id===sel?'selected':''}>${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`;}).join('');
   const rows=(_bindCache.bindings||[]).filter(b=>idSet.has(lid(b,F.drv.kpi))&&idSet.has(lid(b,F.drv.driver)));
   const dirOpts=sel=>optList(CH.impactDir).map(o=>`<option value="${o.v}" ${sel===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
   const trs=rows.map(b=>{const id=recId(b);
     return `<tr>
-      <td><select onchange="setupBindSet('${id}','kpi',this.value)">${opt(lid(b,F.drv.kpi))}</select></td>
+      <td><select onchange="setupBindSet('${id}','kpi',this.value)">${opt(lid(b,F.drv.kpi),lid(b,F.drv.driver))}</select></td>
       <td style="text-align:center;color:var(--text-muted);font-size:11.5px">drives →</td>
-      <td><select onchange="setupBindSet('${id}','driver',this.value)">${opt(lid(b,F.drv.driver))}</select></td>
+      <td><select onchange="setupBindSet('${id}','driver',this.value)">${opt(lid(b,F.drv.driver),lid(b,F.drv.kpi))}</select></td>
       <td><select onchange="setupBindSet('${id}','dir',this.value)">${dirOpts(b[F.drv.dir])}</select></td>
       <td><input type="number" value="${b[F.drv.weight]!=null?b[F.drv.weight]:''}" style="max-width:80px" onchange="setupBindSet('${id}','weight',this.value)"></td>
       ${SHOW_INV_ORDER?`<td><input type="number" value="${b[F.drv.order]!=null?b[F.drv.order]:''}" style="max-width:80px" onchange="setupBindSet('${id}','order',this.value)"></td>`:''}
@@ -2223,7 +2407,7 @@ function setupBindingsHtml(){
 }
 /* "+ Add Binding" opens a popup instead of an always-visible inline form */
 function setupBindAddModal(){
-  const kpis=_bindCache.kpis||[];
+  const kpis=(_bindCache.kpis||[]).filter(k=>kpiRecType(k)!==REC_DATA);
   if(kpis.length<2){toast('Need 2+ KPIs','Add more KPIs to this Department + Function first',true);return;}
   const opt=kpis.map(k=>`<option value="${recId(k)}">${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`).join('');
   const dirOpts=optList(CH.impactDir).map(o=>`<option value="${o.v}">${esc(o.l)}</option>`).join('');
@@ -2245,6 +2429,7 @@ function setupBindAddModal(){
   </div>`;
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
   document.body.appendChild(o);
+  keepDistinct(document.getElementById('sb_kpi'),document.getElementById('sb_driver'));
 }
 async function setupBindAdd(){
   const kpi=gv('sb_kpi'),driver=gv('sb_driver');
@@ -2254,17 +2439,26 @@ async function setupBindAdd(){
   if(weight===''){toast('Weight required','',true);return;}
   const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;
   Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,kpi),B(T.driver,F.drv.driver,T.kpi,driver));
-  try{ await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); memoForget(_bindCache); await viewSetupBindings(); }
+  try{
+    const no=bindingRefusal(await bindingState(),kpi,driver);
+    if(no){toast(no.title,no.msg,true);return;}
+    await C(T.driver,p); closeOverlay(); toast('Added','Driver binding created'); memoForget(_bindCache); await viewSetupBindings(); }
   catch(e){ toast('Save failed',(e&&e.message)||'',true); }
 }
+function setupBindRerender(){const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();}
 async function setupBindSet(id,fieldKey,val){
   const patch={
     kpi:()=>B(T.driver,F.drv.kpi,T.kpi,val), driver:()=>B(T.driver,F.drv.driver,T.kpi,val),
     dir:()=>({[F.drv.dir]:+val}), weight:()=>({[F.drv.weight]:val===''?null:+val}), order:()=>({[F.drv.order]:val===''?null:+val})
   }[fieldKey];
   try{
-    await U(T.driver,id,patch());
     const row=(_bindCache.bindings||[]).find(b=>recId(b)===id);
+    if(row&&(fieldKey==='kpi'||fieldKey==='driver')){
+      const kpi=fieldKey==='kpi'?val:lid(row,F.drv.kpi),driver=fieldKey==='driver'?val:lid(row,F.drv.driver);
+      const no=bindingRefusal(await bindingState(),kpi,driver,id);
+      if(no){toast(no.title,no.msg,true);setupBindRerender();return;}
+    }
+    await U(T.driver,id,patch());
     if(row){
       if(fieldKey==='kpi')row['_'+F.drv.kpi+'_value']=val;
       else if(fieldKey==='driver')row['_'+F.drv.driver+'_value']=val;
@@ -2273,7 +2467,7 @@ async function setupBindSet(id,fieldKey,val){
     }
     toast('Saved','Binding updated');
   }catch(e){ toast('Save failed',(e&&e.message)||'',true); }
-  const el=document.getElementById('setup-bind-body');if(el)el.innerHTML=setupBindingsHtml();
+  setupBindRerender();
 }
 function setupBindDel(id){
   confirmModal('Remove this binding?','This driver relationship will be permanently deleted.','Remove',async()=>{
@@ -2347,6 +2541,7 @@ async function ensureOrgLinkMeta(){
    already uses successfully) talks straight to the server instead of through that stale cache. */
 async function rawFetch(method,entity,id,data){
   if(!clientUrl()) throw new Error('Could not resolve client URL');
+  if(method==='POST'||method==='PATCH') await assertTextFits(entity,data);
   if(method==='POST'){ const created=await host.create(entity,data); const row={}; if(PID[entity]) row[PID[entity]]=created; return row; }
   if(method==='PATCH') return host.update(entity,id,data);
   if(method==='DELETE'){ await host.remove(entity,id); return true; }
@@ -2473,15 +2668,25 @@ function linkTableHtml(kind){
   }
   const trs=rows.map(r=>{
     const id=recId(r);
-    const numCells=numCols.map(f=>`<td style="text-align:right"><input type="number" value="${r[f.name]!=null?r[f.name]:''}" style="max-width:90px" onchange="linkSetNum('${cfg.ent}','${id}','${f.name}',this.value,'${cfg.cacheKey}')"></td>`).join('');
+    const numCells=numCols.map(f=>`<td style="text-align:right"><input type="number" ${weightMin(f)} value="${r[f.name]!=null?r[f.name]:''}" style="max-width:90px" onchange="linkSetNum('${cfg.ent}','${id}','${f.name}',this.value,'${cfg.cacheKey}')"></td>`).join('');
     const buCell=cfg.buLookup?`<td>${esc(buLabel(lid(r,cfg.buLookup)))}</td>`:'';
     return `<tr><td>${esc(cfg.aName(lid(r,cfg.aLookup)))}</td><td style="text-align:center;color:var(--text-muted);font-size:11.5px">${cfg.arrow}</td><td>${esc(cfg.bName(lid(r,cfg.bLookup)))}</td>${buCell}${numCells}<td style="text-align:right"><button class="lnk-del" onclick="linkDel('${cfg.ent}','${id}','${cfg.cacheKey}')">remove</button></td></tr>`;
   }).join('');
   const countTxt=rows.length===allRows.length?`${rows.length} link(s)`:`${rows.length} of ${allRows.length} link(s) — scope-filtered`;
   return `<div class="table-wrap"><table><thead>${linkHead(cfg,numCols)}</thead><tbody>${trs}</tbody></table><div class="table-foot">${esc(countTxt)}</div></div>`;
 }
+/* A link's weight is its share of the Org Output / Outcome, so 0 or less is not a weight (Bug 85676).
+   The numeric columns come from metadata, so a weight is recognised by its name. Empty stays allowed. */
+const isWeightCol=f=>/weight/i.test(f.name+' '+f.label);
+const weightMin=f=>isWeightCol(f)?'min="1" step="any"':'';
+function badWeight(ent,field,val){
+  const f=(NUMFLD[ent]||[]).find(x=>x.name===field);
+  if(!f||!isWeightCol(f)||val===''||+val>0) return false;
+  toast('Invalid '+f.label,f.label+' must be greater than 0',true);
+  return true;
+}
 async function linkSetNum(ent,id,field,val,cacheKey){
-  try{
+  if(!badWeight(ent,field,val)) try{
     await rawUpdate(ent,id,{[field]:val===''?null:+val});
     const row=(_orgLinkCache[cacheKey]||[]).find(r=>recId(r)===id); if(row)row[field]=val===''?null:+val;
     toast('Saved','Link updated');
@@ -2508,8 +2713,8 @@ function orgLinkAddModal(kind){
     ? (_orgMasters.output||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutput,o))}</option>`).join('')
     : (_orgMasters.outcome||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutcome,o))}</option>`).join('');
   const numCols=NUMFLD[cfg.ent]||[];
-  const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${buListForRegion(APP._suRegion||'').map(u=>`<option value="${recId(u)}" ${APP._suBu===recId(u)?'selected':''}>${esc(nameOf(T.bu,u))}</option>`).join('')}</select></div>`:'';
-  const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}</span><input id="ol_num${i}" type="number"></div>`).join('');
+  const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${buOptionsHtml(buListForRegion(APP._suRegion||''),APP._suBu||'')}</select></div>`:'';
+  const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}</span><input id="ol_num${i}" type="number" ${weightMin(f)}></div>`).join('');
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
   o.innerHTML=`<div class="modal">
@@ -2526,17 +2731,30 @@ function orgLinkAddModal(kind){
   o.addEventListener('click',e=>{if(e.target===o||e.target.hasAttribute('data-x'))o.remove();});
   document.body.appendChild(o);
 }
+/* One link per pair (and Business Unit, where the link has one), whatever its weight (Bug 86173).
+   Read fresh: the page's filters can hide the existing link, and another user may have just added it. */
+async function orgLinkExists(cfg,aId,bId,buId){
+  const on=(field,id)=>lookupValueCol(field)+' eq '+id;
+  const c=[on(cfg.aLookup,aId),on(cfg.bLookup,bId)];
+  if(cfg.buLookup)c.push(on(cfg.buLookup,buId));
+  const rows=await rawList(cfg.ent,'$select='+rawSelectCols(cfg.ent,[],[])+'&$filter='+c.join(' and '));
+  return rows.length>0;
+}
 async function orgLinkAdd(kind){
   const cfg=linkCfg(kind);
-  const aId=gv('ol_a'),bId=gv('ol_b');
+  const aId=gv('ol_a'),bId=gv('ol_b'),buId=gv('ol_bu');
   if(!aId||!bId){toast(cfg.aHead+' and '+cfg.bHead+' required','',true);return;}
   const aTargetEnt=kind==='org'?T.orgoutput:T.kpi;
   const bTargetEnt=kind==='output'?T.orgoutput:T.orgoutcome;
   const p={};
   Object.assign(p, B(cfg.ent,cfg.aLookup,aTargetEnt,aId), B(cfg.ent,cfg.bLookup,bTargetEnt,bId));
-  if(cfg.buLookup){ const buId=gv('ol_bu'); if(!buId){toast('Business Unit required','',true);return;} Object.assign(p, B(cfg.ent,cfg.buLookup,T.bu,buId)); }
+  if(cfg.buLookup){ if(!buId){toast('Business Unit required','',true);return;} Object.assign(p, B(cfg.ent,cfg.buLookup,T.bu,buId)); }
+  if((NUMFLD[cfg.ent]||[]).some((f,i)=>badWeight(cfg.ent,f.name,gv('ol_num'+i)))) return;
   (NUMFLD[cfg.ent]||[]).forEach((f,i)=>{ const v=gv('ol_num'+i); if(v!=='')p[f.name]=+v; });
   try{
+    if(await orgLinkExists(cfg,aId,bId,buId)){
+      toast('Already linked','This '+cfg.aHead+' and '+cfg.bHead+' are already linked'+(cfg.buLookup?' for this Business Unit':'')+'. Edit the weight of the existing link instead',true);return;
+    }
     const newId=await rawCreate(cfg.ent,p);
     closeOverlay(); toast('Linked',cfg.aHead+' → '+cfg.bHead+' link created');
     console.log('[Org Linkage] created',cfg.ent,newId,p);
@@ -2839,7 +3057,6 @@ async function boot(){
     try{bind("clientUrl", clientUrl);}catch(e){}
     try{bind("fetchJson", fetchJson);}catch(e){}
     try{bind("metaBootstrap", metaBootstrap);}catch(e){}
-    try{bind("isGroupRegion", isGroupRegion);}catch(e){}
     try{bind("ensureBuForRegion", ensureBuForRegion);}catch(e){}
     try{bind("loadRefs", loadRefs);}catch(e){}
     try{bind("bustListCaches", bustListCaches);}catch(e){}

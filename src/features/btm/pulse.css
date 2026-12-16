@@ -164,7 +164,8 @@ a{color:var(--primary)}
 .spin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;animation:spin .6s linear infinite;vertical-align:-2px;margin-right:5px}
 .btn:not(.primary):not(.danger) .spin{border-color:rgba(18,110,92,.25);border-top-color:var(--primary)}
 @keyframes spin{to{transform:rotate(360deg)}}
-.btn.loading{opacity:.9;cursor:progress;pointer-events:none}
+/* Not named .loading: that is the page's "Loading…" block, whose padding made a busy button grow (Bug 84910). */
+.btn.busy{opacity:.9;cursor:progress;pointer-events:none}
 .imp-track{height:6px;background:#e4ece9;border-radius:999px;overflow:hidden}
 .imp-bar{height:100%;width:0;background:linear-gradient(90deg,#126e5c,#56b59d);border-radius:999px;transition:width .46s cubic-bezier(.16,1,.3,1)}
 .imp-bar.done{background:var(--success)}

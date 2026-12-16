@@ -115,6 +115,8 @@ test.describe("Foundation — KPI builder", () => {
     const driverOpts = await page.locator("#dr_kpi option").allInnerTexts();
     expect(driverOpts).toContain("Claims Submitted");
     expect(driverOpts).not.toContain("Average Wait Time");
+    // A Data record is not a KPI, so it is not offered (Bug 86207).
+    expect(driverOpts).not.toContain("Unclassified KPI");
     await pick(page, "#dr_kpi", "Claims Submitted");
     await page.locator("#dr_weight").fill("70");
     // Investigation Order is hidden (SHOW_INV_ORDER = false): no field, not required.
@@ -129,6 +131,8 @@ test.describe("Foundation — KPI builder", () => {
     const kpi = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "First Pass Claim Rate");
     expect(kpi).toMatchObject({ btm_status: 1, btm_setupphase: 1, _strategy_process_value: ID.procClaims, _strategy_function_value: ID.funcRevenue });
     expect(String(kpi?.btm_kpicontextid)).toMatch(/^KPI_Context_KPI-/);
+    // The generated Context ID is cut to its column's limit instead of failing the save (Bug 85585).
+    expect(String(kpi?.btm_kpicontextid).length).toBeLessThanOrEqual(30);
     const kid = String(kpi?.strategy_kpisid);
     const drv = (await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid);
     expect(drv).toHaveLength(1);
@@ -137,6 +141,74 @@ test.describe("Foundation — KPI builder", () => {
     // No threshold is defaulted in and no decision rules are created.
     expect(kpi?.btm_thresholdseverity ?? null).toBeNull();
     expect((await dv.rows("btm_decisionrule")).filter((r) => r._btm_kpi_value === kid)).toHaveLength(0);
+  });
+
+  test("Save Draft writes nothing when any staged text is too long (Bug 85585 / 84563)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await expect(page.locator("#k_name")).toHaveAttribute("maxlength", "100");
+    await page.locator("#k_name").fill("Partial Save Check");
+    await page.locator("#k_bname").fill("Partial");
+    await page.locator("#k_def").fill("Definition");
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    await step(page, "Drivers");
+    await expect(page.locator("#dr_desc")).toHaveAttribute("maxlength", "50");
+    await pick(page, "#dr_kpi", "Claims Submitted");
+    await page.locator("#dr_weight").fill("40");
+    // A script-set value skips maxlength, the way a stale form or pasted import would.
+    await page.locator("#dr_desc").evaluate((el: HTMLInputElement) => { el.removeAttribute("maxlength"); el.value = "d".repeat(60); });
+    await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
+    const before = (await dv.rows("strategy_kpis")).length;
+    await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+    await expect(errorToast(page, "Text too long")).toContainText('"Relationship Description" is too long (60 characters). It can have at most 50 characters');
+    // Nothing was written: the KPI is not saved without its driver, and the form stays open.
+    expect(await dv.rows("strategy_kpis")).toHaveLength(before);
+    await expect(overlay(page).locator("h2")).toHaveText("New KPI");
+  });
+
+  test("a Save Draft that fails part-way leaves nothing behind, and saving again makes one KPI (Bug 85585)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await page.locator("#k_name").fill("Rollback Check");
+    await page.locator("#k_bname").fill("Rollback");
+    await page.locator("#k_def").fill("Definition");
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await pick(page, "#pa_proc", "Claims Submission");
+    await page.locator("#pa_seq").fill("1");
+    await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    await step(page, "Drivers");
+    await pick(page, "#dr_kpi", "Claims Submitted");
+    await page.locator("#dr_weight").fill("40");
+    await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
+    const paths = (await dv.rows("btm_kpiprocesspath")).length;
+    const named = async () => (await dv.rows("strategy_kpis")).filter((k) => k.strategy_name === "Rollback Check").length;
+    const save = overlay(page).getByRole("button", { name: "Save Draft" });
+
+    // The KPI and its path are created first; then the driver is refused by the server.
+    await dv.failNext("create", "btm_kpidriverbinding", "Value is too long");
+    await save.click();
+    await expect(errorToast(page, "Save failed")).toContainText("Value is too long");
+    expect(await named()).toBe(0);
+    expect(await dv.rows("btm_kpiprocesspath")).toHaveLength(paths);
+
+    // If the KPI cannot be removed, it is completed by the next save rather than created twice.
+    await dv.failNext("create", "btm_kpidriverbinding", "Value is too long");
+    await dv.failNext("delete", "strategy_kpis", "No delete privilege");
+    await save.click();
+    await expect(errorToast(page, "Save failed").last()).toContainText("could not be removed");
+    expect(await named()).toBe(1);
+    await overlay(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect(toast(page, "Saved")).toBeVisible();
+    expect(await named()).toBe(1);
+    expect(await dv.rows("btm_kpiprocesspath")).toHaveLength(paths + 1);
   });
 
   test("Record Type defaults to KPI; a Data record is saved as Data and tagged on its page", async ({ page, dv }) => {
@@ -193,6 +265,69 @@ test.describe("Foundation — KPI builder", () => {
     await pick(page, "#k_rtype", "KPI");
     await expect(overlay(page).locator(".steps button", { hasText: "Drivers" })).toHaveCount(1);
     for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(1);
+  });
+
+  test("drivers and processes already added are not offered again until removed (Bug 85515)", async ({ page }) => {
+    await open(page, "#/kpis/" + ID.kpiCollection);
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    const add = overlay(page).locator(".rel-add").getByRole("button", { name: "Add" });
+    const remove = overlay(page).locator(".rel-block .lnk-del");
+    const options = (id: string) => page.locator(id + " option").allInnerTexts();
+
+    await step(page, "Drivers");
+    expect(await options("#dr_kpi")).not.toContain("Claims Submitted");
+    await remove.first().click();
+    expect(await options("#dr_kpi")).toContain("Claims Submitted");
+
+    await step(page, "Process & Paths");
+    while (await remove.count()) await remove.first().click();
+    await pick(page, "#pa_proc", "Claims Submission");
+    await page.locator("#pa_seq").fill("1");
+    await add.click();
+    await expect(remove).toHaveCount(1);
+    expect((await options("#pa_proc")).some((l) => l.startsWith("Claims Submission"))).toBe(false);
+    expect((await options("#pa_proc")).some((l) => l.startsWith("Claim Review"))).toBe(true);
+    await remove.first().click();
+    expect((await options("#pa_proc")).some((l) => l.startsWith("Claims Submission"))).toBe(true);
+  });
+
+  test("a KPI's parent cannot be added as its driver (Bug 86188)", async ({ page }) => {
+    await open(page, "#/kpis/" + ID.kpiClaims);
+    await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
+    await step(page, "Drivers");
+    const add = overlay(page).locator(".rel-add").getByRole("button", { name: "Add" });
+    await pick(page, "#dr_kpi", "Collection Rate");
+    await page.locator("#dr_weight").fill("10");
+    await add.click();
+    await expect(errorToast(page, "Inverse binding not allowed")).toContainText('"Claims Submitted" is already a driver of "Collection Rate"');
+    await expect(overlay(page).locator(".rel-block")).toContainText("None added yet.");
+    await pick(page, "#dr_kpi", "Denial Rate");
+    await add.click();
+    await expect(overlay(page).locator(".rel-block tbody tr")).toContainText("Denial Rate");
+  });
+
+  test("a driver can be added without a weight, and the weight stays empty", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await page.locator("#k_name").fill("No Weight KPI");
+    await page.locator("#k_bname").fill("No weight");
+    await page.locator("#k_def").fill("Definition");
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    await step(page, "Drivers");
+    await pick(page, "#dr_kpi", "Claims Submitted");
+    await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
+    await expect(overlay(page).locator(".rel-block tbody tr")).toContainText("Claims Submitted");
+    await expect(overlay(page).locator(".rel-block tbody tr")).not.toContainText("%");
+    await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+    await expect(toast(page, "Draft saved")).toBeVisible();
+    const kid = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "No Weight KPI")?.strategy_kpisid;
+    const drv = (await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid);
+    expect(drv).toHaveLength(1);
+    expect(drv[0].btm_driverweight ?? null).toBeNull();
   });
 
   test("editing a KPI and removing a driver deletes the binding", async ({ page, dv }) => {

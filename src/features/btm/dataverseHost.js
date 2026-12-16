@@ -29,11 +29,32 @@ function tableOf(logical) {
   return name;
 }
 
+const TEXT_TYPES = new Set(['String', 'Memo']);
+// Text limits read so far, by table. Used to name the column in a "too long" error.
+const textLimitCache = new Map();
+
+function labelOf(attribute) {
+  const d = attribute && attribute.DisplayName;
+  return (d && ((d.UserLocalizedLabel && d.UserLocalizedLabel.Label) || (d.LocalizedLabels && d.LocalizedLabels[0] && d.LocalizedLabels[0].Label))) || '';
+}
+
+// Dataverse: "The length of the 'btm_name' attribute of the 'btm_process' entity exceeded the maximum allowed length of '100'."
+const TOO_LONG = /length of the '([^']+)' attribute of the '([^']+)' entity exceeded the maximum allowed length of '(\d+)'/i;
+
+/** Turns Dataverse's technical "exceeded the maximum allowed length" error into a sentence a user can act on. */
+function readableMessage(message) {
+  const m = TOO_LONG.exec(String(message || ''));
+  if (!m) return message;
+  const [, column, table, max] = m;
+  const label = (textLimitCache.get(table) || {})[column]?.label;
+  return (label ? `"${label}"` : 'A text field') + ` is too long. It can have at most ${max} characters; shorten it and try again.`;
+}
+
 function errorMessage(error, fallback) {
   if (!error) return fallback;
-  if (typeof error === 'string') return error;
-  if (error.message) return error.message;
-  if (error.error && error.error.message) return error.error.message;
+  if (typeof error === 'string') return readableMessage(error);
+  if (error.message) return readableMessage(error.message);
+  if (error.error && error.error.message) return readableMessage(error.error.message);
   return fallback;
 }
 
@@ -163,6 +184,17 @@ export function createDataverseHost() {
         bytes = out;
       }
       return { bytes, fileName: res.fileName || '' };
+    },
+    /** Text and multi-line text columns of a table, with their maximum length and display label. */
+    async textLimits(logical) {
+      const meta = await entityMeta(logical, { columns: 'all' });
+      const limits = {};
+      (meta.Attributes || []).forEach((a) => {
+        if (!TEXT_TYPES.has(attrType(a)) || typeof a.MaxLength !== 'number' || a.MaxLength <= 0) return;
+        limits[a.LogicalName] = { max: a.MaxLength, label: labelOf(a) };
+      });
+      textLimitCache.set(logical, limits);
+      return limits;
     },
     async fetchMetadata(url) {
       const u = String(url);
