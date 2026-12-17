@@ -1,6 +1,6 @@
 # Web resource migration report — BTM (Business Transformation Manager)
 
-Generated: 2026-12-09 · Source: Power Apps Code App · Output: `Webresource/index.html` (432 KB, single file)
+Generated: 2026-12-17 (branch `remove-kpi-setup-and-pending-crs`) · Source: Power Apps Code App · Output: `Webresource/index.html` (431 KB, single file)
 
 ## Result
 ⚠️ **Ready to upload, with small limitations.** Every screen and every data operation was transferred. Nothing was stubbed. The only items to check are under "Behaviour differences": the Google font and running inside a model-driven app.
@@ -30,8 +30,8 @@ Nothing. Every feature was transferred. The app uses only Dataverse tables: no O
 - **Security:** the web resource acts as the signed-in user, not through a connection. Every user needs a security role in the hosting environment with read/write on the BTM tables (KPIs, processes, driver bindings, org linkage, workflows, …) and read on departments, functions, sections, roles, regions, business units and users. It also needs read on table metadata, which standard roles include.
 - **Google font:** `index.html` loads the *Urbanist* font from `fonts.googleapis.com`. If your environment's Content Security Policy blocks external stylesheets, the app falls back to the system font. Only the look changes.
 - **Inside a model-driven app:** the page runs in an iframe. The app's navigation uses `#/…` addresses inside its own frame, so it works there. Browser back/forward then moves inside the frame.
-- **Not tested against real Dataverse yet:** the smoke test used a mocked Web API. After upload, open the KPI Catalogue, Driver Bindings and Org Linkage once. Org Linkage relies most on metadata discovery (lookup navigation properties). Save one record in each to confirm.
-- **Size:** 432 KB, well under the default 5 MB web resource limit.
+- **Not tested against real Dataverse yet:** the smoke test used a mocked Web API. After upload, open the KPI Catalogue, Driver Bindings, Org Linkage and Processes once. Org Linkage relies most on metadata discovery (lookup navigation properties). Save one record in each to confirm.
+- **Size:** 431 KB, well under the default 5 MB web resource limit.
 
 ## Files written
 Everything is in one folder, `Webresource/`:
@@ -47,10 +47,10 @@ Outside the folder:
 The app's own source (`src/`) was not changed. The Code App build (`npm run build` / `npm run push`) works as before.
 
 ## Checks run
-- Web resource build: ok, one output file (`Webresource/index.html`, 432 KB, 123 KB gzipped)
+- Web resource build: ok, one output file (`Webresource/index.html`, 431 KB, 121 KB gzipped)
 - Code App build (`npm run build`): ok · lint: clean
-- Smoke test (headless Edge, mocked Dataverse, sample Finance / Revenue Cycle KPIs):
-  - rendered: yes, with the KPI Catalogue and KPI/Data tags shown
+- Smoke test (headless Chromium, mocked Dataverse, no sample rows):
+  - rendered: yes. Navigation shows KPI Catalogue, Driver Bindings, Org Linkage and Processes (KPI Setup and Pending Change Requests are removed in this version)
   - console errors: 0
   - calls to other orgs: 0
   - external calls: 0

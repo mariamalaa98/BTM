@@ -1957,6 +1957,7 @@ function delRelated(kind,i){collectKpi();const map={drivers:'__drivers',paths:'_
   rebuildKpi();}
 const gv=k=>{const e=document.getElementById(k);return e?e.value:'';};
 function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Process required','',true);return;}const seq=gv('pa_seq');if(!seq){toast('Sequence required','',true);return;}
+  if(APP._kdraft.__proc&&APP._kdraft.__proc===proc){toast('Same as Primary Process','This process is already the KPI’s Primary Process — choose a different process for the path',true);return;}
   if(APP._kdraft.__paths.some(x=>x.process===proc)){toast('Process already added','This process is already in this KPI\u2019s path list',true);return;}
   if(APP._kdraft.__paths.some(x=>+x.seq===+seq)){toast('Sequence already used','Another path on this KPI already uses this sequence',true);return;}
   APP._kdraft.__paths.push({type:+gv('pa_type'),process:proc,processName:refName(T.process,proc),seq:+seq});rebuildKpi();}
@@ -2006,6 +2007,7 @@ async function saveKpi(){
     const val = fieldKey?d[fieldKey] : lookKey?d[lookKey] : choKey?d[choKey] : undefined;
     if(val===undefined||val===null||String(val).trim()===''){ toast('Missing required field',label+' is required',true); gotoReqTab(idk); return; }
   }
+  if(d.__proc&&d.__paths.some(x=>x.process===d.__proc)){ toast('Same as Primary Process','"'+refName(T.process,d.__proc)+'" is both the Primary Process and a Process Path — remove it from the paths or pick another Primary Process',true); gotoReqTab('k_proc'); return; }
   const payload={};
   payload[PRIMARY[T.kpi]]=d[PRIMARY[T.kpi]];
   [F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
