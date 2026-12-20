@@ -54,6 +54,16 @@ function applyWrite(logical, row, data) {
       throw new Error(`A validation error occurred.  The length of the '${col.name}' attribute of the '${logical}' entity exceeded the maximum allowed length of '${col.max}'.`);
     }
   }
+  // Like Dataverse, a number outside its column's range fails the whole write, in Dataverse's own wording.
+  for (const col of (SCHEMA.numeric && SCHEMA.numeric[logical]) || []) {
+    const v = data && data[col.name];
+    if (typeof v !== 'number' || (col.min == null && col.max == null)) continue;
+    if ((col.min != null && v < col.min) || (col.max != null && v > col.max)) {
+      throw new Error(col.type === 'Integer'
+        ? `A validation error occurred. The value ${v} of '${col.name}' on record of type '${logical}' is outside the valid range. Minimum Value: ${col.min}, Maximum value: ${col.max}`
+        : `A validation error occurred for ${logical}.${col.name}. The value ${v} of type System.Decimal is outside the valid range(${col.min} to ${col.max}).`);
+    }
+  }
   for (const [k, v] of Object.entries(data || {})) {
     const bind = k.match(/^(.+)@odata\.bind$/);
     if (bind) {
@@ -271,6 +281,8 @@ export const client = {
           LogicalName: a.name,
           AttributeType: a.type || 'Decimal',
           IsCustomAttribute: true,
+          ...(a.min != null ? { MinValue: a.min } : {}),
+          ...(a.max != null ? { MaxValue: a.max } : {}),
           DisplayName: { UserLocalizedLabel: { Label: a.label } },
         })).concat(((SCHEMA.text && SCHEMA.text[logical]) || []).map((a) => ({
           LogicalName: a.name,

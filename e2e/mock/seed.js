@@ -26,12 +26,15 @@ export const SCHEMA = {
     pm_outputcontribution: [{ name: 'pm_weight', label: 'Weight' }],
     pm_outcomecontribution: [{ name: 'pm_weight', label: 'Weight' }],
     pm_orgoutputoutcome: [{ name: 'pm_weight', label: 'Weight' }],
+    // Ranges as set on the real columns; Dataverse refuses a value outside them (Bug 90614).
+    btm_kpiprocesspath: [{ name: 'btm_sequence', label: 'Sequence', type: 'Integer', min: 1, max: 999 }],
+    btm_kpidriverbinding: [{ name: 'btm_driverweight', label: 'Driver Weight', type: 'Decimal', min: 0, max: 100 }],
   },
   // Text column limits, served as metadata and enforced on write like Dataverse does.
   text: {
     strategy_process: [{ name: 'strategy_name', label: 'Process Name', max: 100 }, { name: 'btm_description', label: 'Description', max: 2000, memo: true }],
     // The generated Context ID (KPI_Context_<code>_<function>) is longer than 30, so it must be cut to fit.
-    strategy_kpis: [{ name: 'strategy_name', label: 'KPI Name', max: 100 }, { name: 'btm_kpicontextid', label: 'KPI Context ID', max: 30 }],
+    strategy_kpis: [{ name: 'strategy_name', label: 'KPI Name', max: 850 }, { name: 'btm_kpicontextid', label: 'KPI Context ID', max: 30 }],
     btm_kpidriverbinding: [{ name: 'btm_relationshipdescription', label: 'Relationship Description', max: 50 }],
   },
 };

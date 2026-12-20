@@ -20,7 +20,8 @@ test.describe("Foundation — KPI Excel export / import", () => {
     const bytes = dl.bytes;
     expect(bytes.subarray(0, 2).toString()).toBe("PK"); // zip container
     // The workbook is stored uncompressed, so column headers can be read from the raw bytes.
-    expect(bytes.includes("KPI Layer")).toBe(true);
+    expect(bytes.includes("KPI Type")).toBe(true);
+    expect(bytes.includes("KPI Layer")).toBe(false); // KPI Layer was removed from KPI setup
     expect(bytes.includes("Threshold Severity")).toBe(false); // Thresholds are removed from BTM
 
     await page.locator("#kpiImportFile").setInputFiles(file);
@@ -56,9 +57,11 @@ test.describe("Foundation — KPI Excel export / import", () => {
 
     const created = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "Days in A/R");
     expect(created).toMatchObject({
-      strategy_kpitype: 620930001, btm_kpilayer: 2, btm_status: 1,
+      strategy_kpitype: 620930001, btm_status: 1,
       _strategy_department_value: ID.deptFinance, _strategy_function_value: ID.funcRevenue, _strategy_process_value: ID.procClaims,
     });
+    // An old sheet's KPI Layer column is ignored.
+    expect(created?.btm_kpilayer ?? null).toBeNull();
     // KPI_Context_<code>_<function>, cut to the column's limit (30 in the test data).
     expect(String(created?.btm_kpicontextid)).toMatch(/^KPI_Context_KPI-/);
     expect(String(created?.btm_kpicontextid).length).toBeLessThanOrEqual(30);
@@ -91,13 +94,13 @@ test.describe("Foundation — KPI Excel export / import", () => {
     expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(2);
   });
 
-  test("import never gives a Data record a KPI Type or KPI Layer (Bug 86400)", async ({ page, dv }, testInfo) => {
+  test("import never gives a Data record a KPI Type (Bug 86400)", async ({ page, dv }, testInfo) => {
     const file = testInfo.outputPath("data.csv");
     fs.writeFileSync(file, [
-      "id,KPI Name,Record Type,KPI Type,KPI Layer",
-      ",Bed Count,Data,Output,Driver", // new Data record
-      ID.kpiBlank + ",,,Output,Driver", // saved as Data; the sheet does not say
-      ID.kpiDenial + ",,,Output,Driver", // a KPI
+      "id,KPI Name,Record Type,KPI Type",
+      ",Bed Count,Data,Output", // new Data record
+      ID.kpiBlank + ",,,Output", // saved as Data; the sheet does not say
+      ID.kpiDenial + ",,,Output", // a KPI
     ].join("\n"));
     await page.locator("#kpiImportFile").setInputFiles(file);
     await expect(toast(page, "Import complete")).toContainText("1 created · 2 updated");
@@ -105,9 +108,8 @@ test.describe("Foundation — KPI Excel export / import", () => {
     expect(bed?.cr18c_recordtype).toBe(2);
     for (const r of [bed, await dv.find("strategy_kpis", ID.kpiBlank)]) {
       expect(r?.strategy_kpitype ?? null).toBeNull();
-      expect(r?.btm_kpilayer ?? null).toBeNull();
     }
-    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ strategy_kpitype: 620930001, btm_kpilayer: 2 });
+    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ strategy_kpitype: 620930001 });
   });
 
   test("a row that fails to save is counted and listed", async ({ page, dv }, testInfo) => {

@@ -147,7 +147,8 @@ test.describe("1 · Setup — Org Linkage", () => {
     for (const weight of ["50", "20"]) {
       await page.locator("#ol_num0").fill(weight);
       await create.click();
-      await expect(errorToast(page, "Already linked").last()).toContainText("for this Business Unit");
+      await expect(errorToast(page, "Already linked").last()).toContainText("already linked for this Business Unit. Choose a different Business Unit to add a new link");
+      await expect(errorToast(page, "Already linked").last()).not.toContainText("weight");
       await expect(create).toBeEnabled();
     }
     expect(await dv.rows("pm_outputcontribution")).toHaveLength(1);
@@ -165,7 +166,7 @@ test.describe("1 · Setup — Org Linkage", () => {
     await fillLink("Andalusia KSA");
     await expect(page.locator(".modal-overlay")).toHaveCount(0);
     await fillLink("Andalusia KSA");
-    await expect(errorToast(page, "Already linked")).toBeVisible();
+    await expect(errorToast(page, "Already linked")).toContainText("Choose a different Business Unit to add a new link");
     expect(await dv.rows("pm_outcomecontribution")).toHaveLength(1);
     await overlay(page).getByRole("button", { name: "Cancel" }).click();
     await fillLink("Andalusia Egypt");

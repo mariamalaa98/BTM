@@ -41,13 +41,33 @@ function labelOf(attribute) {
 // Dataverse: "The length of the 'btm_name' attribute of the 'btm_process' entity exceeded the maximum allowed length of '100'."
 const TOO_LONG = /length of the '([^']+)' attribute of the '([^']+)' entity exceeded the maximum allowed length of '(\d+)'/i;
 
-/** Turns Dataverse's technical "exceeded the maximum allowed length" error into a sentence a user can act on. */
+// Number ranges read so far, by table. Used to name the column in an "outside the valid range" error.
+const numberLimitCache = new Map();
+// Dataverse, for a whole number: "The value -1 of 'btm_sequence' on record of type 'btm_kpiprocesspath' is outside the valid range. Minimum Value: 1, Maximum value: 999"
+const OUT_OF_RANGE_INT = /value (-?[\d.]+) of '([^']+)' on record of type '([^']+)' is outside the valid range\.\s*Minimum Value: (-?[\d.]+), Maximum value: (-?[\d.]+)/i;
+// Dataverse, for a decimal: "A validation error occurred for btm_kpidriverbinding.btm_driverweight. The value -20 of type System.Decimal is outside the valid range(0 to 100)."
+const OUT_OF_RANGE_DEC = /for ([\w]+)\.([\w]+)\. The value (-?[\d.]+) of type [\w.]+ is outside the valid range\s*\((-?[\d.]+) to (-?[\d.]+)\)/i;
+
+function columnLabel(cache, table, column) {
+  const label = (cache.get(table) || {})[column]?.label;
+  return label ? `"${label}"` : '';
+}
+
+/** Turns Dataverse's technical length and range errors into a sentence a user can act on (Bug 84563, Bug 90614). */
 function readableMessage(message) {
-  const m = TOO_LONG.exec(String(message || ''));
-  if (!m) return message;
-  const [, column, table, max] = m;
-  const label = (textLimitCache.get(table) || {})[column]?.label;
-  return (label ? `"${label}"` : 'A text field') + ` is too long. It can have at most ${max} characters; shorten it and try again.`;
+  const text = String(message || '');
+  const long = TOO_LONG.exec(text);
+  if (long) {
+    const [, column, table, max] = long;
+    return (columnLabel(textLimitCache, table, column) || 'A text field') + ` is too long. It can have at most ${max} characters; shorten it and try again.`;
+  }
+  const int = OUT_OF_RANGE_INT.exec(text);
+  const dec = int ? null : OUT_OF_RANGE_DEC.exec(text);
+  if (int || dec) {
+    const [table, column, min, max] = int ? [int[3], int[2], int[4], int[5]] : [dec[1], dec[2], dec[4], dec[5]];
+    return (columnLabel(numberLimitCache, table, column) || 'A number field') + ` must be between ${min} and ${max}; change it and try again.`;
+  }
+  return message;
 }
 
 function errorMessage(error, fallback) {
@@ -194,6 +214,21 @@ export function createDataverseHost() {
         limits[a.LogicalName] = { max: a.MaxLength, label: labelOf(a) };
       });
       textLimitCache.set(logical, limits);
+      return limits;
+    },
+    /** Number columns of a table that have a lowest or highest allowed value, with that range and display label. */
+    async numberLimits(logical) {
+      const meta = await entityMeta(logical, { columns: 'all' });
+      const limits = {};
+      (meta.Attributes || []).forEach((a) => {
+        if (!NUMERIC.has(attrType(a)) || (typeof a.MinValue !== 'number' && typeof a.MaxValue !== 'number')) return;
+        limits[a.LogicalName] = {
+          min: typeof a.MinValue === 'number' ? a.MinValue : null,
+          max: typeof a.MaxValue === 'number' ? a.MaxValue : null,
+          label: labelOf(a),
+        };
+      });
+      numberLimitCache.set(logical, limits);
       return limits;
     },
     async fetchMetadata(url) {

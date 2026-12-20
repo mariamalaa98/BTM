@@ -49,25 +49,27 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await expect(locked.locator("td").nth(1)).toHaveText("KPI");
     await expect(locked.locator("td").nth(2)).toHaveText("Outcome");
     await expect(locked.locator("td").nth(3)).toHaveText("Percentage");
-    await expect(locked.locator("td").nth(4)).toHaveText("Effect");
+    // KPI Layer was removed from KPI setup.
+    await expect(body.locator("thead")).not.toContainText("Layer");
+    await expect(locked.locator("td").nth(4)).not.toHaveText("Effect");
     await expect(body.locator("select, input")).toHaveCount(0);
     const row = await unlock(page, "Collection Rate");
     await expect(row.locator("select").nth(0)).toHaveValue("1"); // Record Type: KPI
     await expect(row.locator("select").nth(1)).toHaveValue("620930000"); // Type: Outcome
     await expect(row.locator("select").nth(2)).toHaveValue("989230000"); // Aggregation: Percentage
-    await expect(row.locator("select").nth(3)).toHaveValue("3"); // Layer: Effect
+    await expect(row.locator("select")).toHaveCount(5); // Record Type, Type, Aggregation, Function, Process
   });
 
-  test("empty Type / Aggregation / Layer / Process show '— not set —' instead of a fake value", async ({ page }) => {
+  test("empty Type / Aggregation / Process show '— not set —' instead of a fake value", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const row = await unlock(page, "Unclassified KPI");
     // Seeded as Data; as a KPI it has every field, still empty.
     await pick(page, row.locator("select").nth(0), "KPI");
     await row.getByRole("button", { name: "Done" }).click();
     const locked = page.locator("#setup-kpi-body tr", { hasText: "Unclassified KPI" });
-    for (const i of [2, 3, 4, 6]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
+    for (const i of [2, 3, 5]) await expect(locked.locator("td").nth(i)).toHaveText("— not set —");
     await unlock(page, "Unclassified KPI");
-    for (const i of [1, 2, 3, 5]) {
+    for (const i of [1, 2, 4]) {
       await expect(row.locator("select").nth(i)).toHaveValue("");
       await expect(row.locator("select").nth(i).locator("option:checked")).toHaveText("— not set —");
     }
@@ -76,14 +78,14 @@ test.describe("1 · Setup — KPI Catalogue", () => {
   test("changing a cell saves immediately", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const row = await unlock(page, "Denial Rate");
-    await pick(page, row.locator("select").nth(3), "Driver");
+    await pick(page, row.locator("select").nth(1), "Output");
     await expect(toast(page, "Saved")).toBeVisible();
-    expect((await dv.find("strategy_kpis", ID.kpiDenial))?.btm_kpilayer).toBe(2);
+    expect((await dv.find("strategy_kpis", ID.kpiDenial))?.strategy_kpitype).toBe(620930001);
     // The row stays unlocked after a save; Done locks it again and shows the new value.
-    await expect(row.locator("select").nth(3)).toHaveValue("2");
+    await expect(row.locator("select").nth(1)).toHaveValue("620930001");
     await row.getByRole("button", { name: "Done" }).click();
     const locked = page.locator("#setup-kpi-body tr", { hasText: "Denial Rate" });
-    await expect(locked.locator("td").nth(4)).toHaveText("Driver");
+    await expect(locked.locator("td").nth(2)).toHaveText("Output");
     await expect(page.locator("#setup-kpi-body select")).toHaveCount(0);
   });
 
@@ -109,23 +111,21 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await expect(tabs).toHaveText(["All (4)", "KPIs (2)", "Data (2)"]);
   });
 
-  test("KPI Type and KPI Layer are locked for a Data record (Bug 86400)", async ({ page, dv }) => {
+  test("KPI Type is locked for a Data record (Bug 86400)", async ({ page, dv }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const row = await unlock(page, "Denial Rate");
-    await expect(row.locator("select")).toHaveCount(6);
+    await expect(row.locator("select")).toHaveCount(5);
     await pick(page, row.locator("select").nth(0), "Data");
     await expect(toast(page, "Saved")).toBeVisible();
     // Record Type, Aggregation, Function and Process stay editable.
     await expect(row.locator("select")).toHaveCount(4);
-    for (const i of [2, 4]) {
-      await expect(row.locator("td").nth(i).locator("select, input")).toHaveCount(0);
-      await expect(row.locator("td").nth(i)).toHaveText("—");
-    }
+    await expect(row.locator("td").nth(2).locator("select, input")).toHaveCount(0);
+    await expect(row.locator("td").nth(2)).toHaveText("—");
     // The old values are not kept behind the lock.
-    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ cr18c_recordtype: 2, strategy_kpitype: null, btm_kpilayer: null });
+    expect(await dv.find("strategy_kpis", ID.kpiDenial)).toMatchObject({ cr18c_recordtype: 2, strategy_kpitype: null });
 
     await pick(page, row.locator("select").nth(0), "KPI");
-    await expect(row.locator("select")).toHaveCount(6);
+    await expect(row.locator("select")).toHaveCount(5);
     await expect(row.locator("select").nth(1).locator("option:checked")).toHaveText("— not set —");
   });
 

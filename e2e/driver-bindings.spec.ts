@@ -98,13 +98,12 @@ test.describe("1 · Setup — Driver Bindings", () => {
       expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
     });
 
-    test("Data records are not offered; any KPI layers can be bound (Bug 86207)", async ({ page, dv }) => {
+    test("Data records are not offered; any two KPIs can be bound (Bug 86207)", async ({ page, dv }) => {
       for (const id of ["#sb_kpi", "#sb_driver"]) {
         const labels = await offered(page, id);
         expect(labels.some((l) => l.startsWith("Denial Rate"))).toBe(true);
         expect(labels.some((l) => l.startsWith("Unclassified KPI"))).toBe(false);
       }
-      // Denial Rate is a Cause and Claims Submitted a Driver: the layer is only for information.
       await pick(page, "#sb_kpi", "Denial Rate");
       await pick(page, "#sb_driver", "Claims Submitted");
       await page.locator("#sb_weight").fill("10");

@@ -26,7 +26,7 @@ test.describe("Foundation — KPI detail", () => {
     await expect(page.locator(".record-head .badge")).toHaveText("Active");
     const view = page.locator("#view");
     await expect(view).toContainText("Higher is Better");
-    await expect(view).toContainText("Effect");
+    await expect(view).not.toContainText("Effect"); // KPI Layer was removed from KPI setup
     const drivers = page.locator(".surface", { hasText: "Driver Bindings" }).locator("tbody tr");
     await expect(drivers).toHaveCount(1);
     await expect(drivers).toContainText("Claims Submitted");
@@ -147,7 +147,7 @@ test.describe("Foundation — KPI builder", () => {
     await open(page, "#/kpis");
     await setScope(page, "Finance", "Revenue Cycle");
     await page.getByRole("button", { name: "+ New KPI" }).click();
-    await expect(page.locator("#k_name")).toHaveAttribute("maxlength", "100");
+    await expect(page.locator("#k_name")).toHaveAttribute("maxlength", "842");
     await page.locator("#k_name").fill("Partial Save Check");
     await page.locator("#k_bname").fill("Partial");
     await page.locator("#k_def").fill("Definition");
@@ -170,6 +170,42 @@ test.describe("Foundation — KPI builder", () => {
     await expect(overlay(page).locator("h2")).toHaveText("New KPI");
   });
 
+  test("a KPI with every text box at its limit saves; the name stops where Dataverse's search index can hold it (Bug 90541)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    const name = page.locator("#k_name");
+    await expect(name).toHaveAttribute("maxlength", "842");
+    await name.fill("n".repeat(850));
+    await expect(name).toHaveValue("n".repeat(842));
+    await page.locator("#k_bname").fill("b".repeat(100));
+    await page.locator("#k_def").fill("d".repeat(2000));
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("f".repeat(2000));
+    await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+    await expect(toast(page, "Draft saved")).toBeVisible();
+    expect((await dv.rows("strategy_kpis")).some((r) => r.strategy_name === "n".repeat(842))).toBe(true);
+  });
+
+  test("Dataverse's search-index error is shown in plain words (Bug 90541)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await page.locator("#k_name").fill("Index Error Check");
+    await page.locator("#k_bname").fill("Index");
+    await page.locator("#k_def").fill("Definition");
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    await dv.failNext("create", "strategy_kpis", "Sql error: The index entry of length 1716 bytes for the index 'ndx_QF_SortedScan_028E6E0A' exceeds the maximum length of 1700 bytes for nonclustered indexes. CRM ErrorCode: -2147185344");
+    await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+    await expect(errorToast(page, "Save failed")).toContainText("The name is too long to be saved and searched. Shorten the name and try again.");
+    await expect(errorToast(page, "Save failed")).not.toContainText("Sql error");
+  });
+
   test("a Save Draft that fails part-way leaves nothing behind, and saving again makes one KPI (Bug 85585)", async ({ page, dv }) => {
     await open(page, "#/kpis");
     await setScope(page, "Finance", "Revenue Cycle");
@@ -179,7 +215,7 @@ test.describe("Foundation — KPI builder", () => {
     await page.locator("#k_def").fill("Definition");
     await step(page, "Process & Paths");
     await pick(page, "#k_proc", "Claims Submission");
-    await pick(page, "#pa_proc", "Claims Submission");
+    await pick(page, "#pa_proc", "Claim Review");
     await page.locator("#pa_seq").fill("1");
     await overlay(page).locator(".rel-add").getByRole("button", { name: "Add" }).click();
     await step(page, "Formula");
@@ -218,13 +254,14 @@ test.describe("Foundation — KPI builder", () => {
     await expect(page.locator("#k_rtype")).toHaveValue("1");
     await expect(overlay(page)).toContainText("Choose Data if it is not a KPI type");
     // A KPI shows its KPI-only fields; text typed there is dropped if the record becomes Data.
-    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(1);
+    for (const f of ["#k_def", "#k_ktype"]) await expect(page.locator(f)).toHaveCount(1);
+    await expect(page.locator("#k_layer")).toHaveCount(0); // KPI Layer was removed from KPI setup
     await page.locator("#k_def").fill("Typed before switching to Data");
     await pick(page, "#k_rtype", "Data");
     // Data needs only Name, Business Name, Polarity, Process, Unit, Aggregation (+ scope).
-    // Business Definition, KPI Type, KPI Layer and Formula are hidden.
+    // Business Definition, KPI Type and Formula are hidden.
     const label = (text: string) => overlay(page).locator(".field span", { hasText: text });
-    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(0);
+    for (const f of ["#k_def", "#k_ktype"]) await expect(page.locator(f)).toHaveCount(0);
     // No Drivers step for Data.
     await expect(overlay(page).locator(".steps button")).toHaveText([/Identity/, /Scope/, /Process & Paths/, /Formula/, /Cross-Function/]);
     await expect(label("KPI Business Name").locator("b")).toHaveCount(1);
@@ -249,14 +286,13 @@ test.describe("Foundation — KPI builder", () => {
     expect(kpi).toMatchObject({ cr18c_recordtype: 2, btm_unitofmeasure: 1, strategy_aggregatetype: 989230000, btm_polarity: 1, _strategy_process_value: ID.procClaims });
     // KPI-only values (including the defaults and the text typed earlier) are not kept on a Data record.
     expect(kpi?.strategy_kpitype ?? null).toBeNull();
-    expect(kpi?.btm_kpilayer ?? null).toBeNull();
     expect(kpi?.btm_businessdefinition ?? null).toBeNull();
     expect(kpi?.btm_kpiformula ?? null).toBeNull();
 
     await goHash(page, "#/kpis/" + String(kpi?.strategy_kpisid));
     await expect(page.locator(".record-head .rec-pill")).toHaveText("Data");
     await expect(page.locator("dt", { hasText: "Record Type" }).locator("xpath=following-sibling::dd[1]")).toHaveText("Data");
-    for (const t of ["KPI Type", "Layer", "Formula"]) await expect(page.locator("dt", { hasText: new RegExp("^" + t + "$") })).toHaveCount(0);
+    for (const t of ["KPI Type", "Formula"]) await expect(page.locator("dt", { hasText: new RegExp("^" + t + "$") })).toHaveCount(0);
     // Editing keeps the saved Record Type.
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(page.locator("#k_rtype")).toHaveValue("2");
@@ -264,7 +300,7 @@ test.describe("Foundation — KPI builder", () => {
     // Switching back to KPI brings the KPI fields back.
     await pick(page, "#k_rtype", "KPI");
     await expect(overlay(page).locator(".steps button", { hasText: "Drivers" })).toHaveCount(1);
-    for (const f of ["#k_def", "#k_ktype", "#k_layer"]) await expect(page.locator(f)).toHaveCount(1);
+    for (const f of ["#k_def", "#k_ktype"]) await expect(page.locator(f)).toHaveCount(1);
   });
 
   test("drivers and processes already added are not offered again until removed (Bug 85515)", async ({ page }) => {
@@ -281,14 +317,14 @@ test.describe("Foundation — KPI builder", () => {
 
     await step(page, "Process & Paths");
     while (await remove.count()) await remove.first().click();
-    await pick(page, "#pa_proc", "Claims Submission");
+    await pick(page, "#pa_proc", "Claim Review");
     await page.locator("#pa_seq").fill("1");
     await add.click();
     await expect(remove).toHaveCount(1);
+    expect((await options("#pa_proc")).some((l) => l.startsWith("Claim Review"))).toBe(false);
     expect((await options("#pa_proc")).some((l) => l.startsWith("Claims Submission"))).toBe(false);
-    expect((await options("#pa_proc")).some((l) => l.startsWith("Claim Review"))).toBe(true);
     await remove.first().click();
-    expect((await options("#pa_proc")).some((l) => l.startsWith("Claims Submission"))).toBe(true);
+    expect((await options("#pa_proc")).some((l) => l.startsWith("Claim Review"))).toBe(true);
   });
 
   test("a KPI's parent cannot be added as its driver (Bug 86188)", async ({ page }) => {
@@ -328,6 +364,73 @@ test.describe("Foundation — KPI builder", () => {
     const drv = (await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid);
     expect(drv).toHaveLength(1);
     expect(drv[0].btm_driverweight ?? null).toBeNull();
+  });
+
+  test("a negative path sequence or driver weight is refused in plain words; a weight of 0 is allowed (Bug 90614)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await page.locator("#k_name").fill("Range Check KPI");
+    await page.locator("#k_bname").fill("Range");
+    await page.locator("#k_def").fill("Definition");
+    const add = overlay(page).locator(".rel-add").getByRole("button", { name: "Add" });
+    const rows = overlay(page).locator(".rel-block tbody tr");
+
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await expect(page.locator("#pa_seq")).toHaveAttribute("min", "1");
+    await expect(page.locator("#pa_seq")).toHaveAttribute("max", "999");
+    await pick(page, "#pa_proc", "Claim Review");
+    await page.locator("#pa_seq").fill("-1");
+    await add.click();
+    await expect(errorToast(page, "Invalid number")).toContainText('"Sequence" must be between 1 and 999 (you entered -1)');
+    await expect(rows).toContainText("None added yet.");
+    await page.locator("#pa_seq").fill("1");
+    await add.click();
+    await expect(rows).toContainText("Claim Review");
+
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    await step(page, "Drivers");
+    await expect(page.locator("#dr_weight")).toHaveAttribute("min", "0");
+    await expect(page.locator("#dr_weight")).toHaveAttribute("max", "100");
+    await pick(page, "#dr_kpi", "Claims Submitted");
+    await page.locator("#dr_weight").fill("-20");
+    await add.click();
+    await expect(errorToast(page, "Invalid number")).toContainText('"Driver Weight" must be between 0 and 100 (you entered -20)');
+    await expect(rows).toContainText("None added yet.");
+    await page.locator("#dr_weight").fill("0");
+    await add.click();
+    await expect(rows).toContainText("Claims Submitted");
+
+    await overlay(page).getByRole("button", { name: "Save Draft" }).click();
+    await expect(toast(page, "Draft saved")).toBeVisible();
+    const kid = (await dv.rows("strategy_kpis")).find((k) => k.strategy_name === "Range Check KPI")?.strategy_kpisid;
+    expect((await dv.rows("btm_kpiprocesspath")).filter((p) => p._btm_kpi_value === kid).map((p) => p.btm_sequence)).toEqual([1]);
+    expect((await dv.rows("btm_kpidriverbinding")).filter((b) => b._btm_kpi_value === kid).map((b) => b.btm_driverweight)).toEqual([0]);
+  });
+
+  test("Dataverse's own out-of-range errors are shown in plain words (Bug 90614)", async ({ page, dv }) => {
+    await open(page, "#/kpis");
+    await setScope(page, "Finance", "Revenue Cycle");
+    await page.getByRole("button", { name: "+ New KPI" }).click();
+    await page.locator("#k_name").fill("Range Fallback KPI");
+    await page.locator("#k_bname").fill("Range");
+    await page.locator("#k_def").fill("Definition");
+    await step(page, "Process & Paths");
+    await pick(page, "#k_proc", "Claims Submission");
+    await step(page, "Formula");
+    await page.locator("#k_formula").fill("A / B");
+    const save = overlay(page).getByRole("button", { name: "Save Draft" });
+    await dv.failNext("create", "strategy_kpis", "A validation error occurred. The value -1 of 'btm_sequence' on record of type 'btm_kpiprocesspath' is outside the valid range. Minimum Value: 1, Maximum value: 999");
+    await save.click();
+    await expect(errorToast(page, "Save failed")).toContainText("must be between 1 and 999");
+    await expect(errorToast(page, "Save failed")).not.toContainText("btm_");
+    await page.locator(".toast").evaluateAll((els) => els.forEach((e) => e.remove()));
+    await dv.failNext("create", "strategy_kpis", "A validation error occurred for btm_kpidriverbinding.btm_driverweight. The value -20 of type System.Decimal is outside the valid range(0 to 100).");
+    await save.click();
+    await expect(errorToast(page, "Save failed")).toContainText("must be between 0 and 100");
+    await expect(errorToast(page, "Save failed")).not.toContainText("System.Decimal");
   });
 
   test("editing a KPI and removing a driver deletes the binding", async ({ page, dv }) => {

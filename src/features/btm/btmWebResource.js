@@ -117,7 +117,6 @@ const CH = {
   linkedSystem:m('PowerApps','Dotcare','CRM Dynamics','External Tool','Zapier / Make','SharePoint','Other'),
   snapshotType:m('As-Is','To-Be','Implemented'),
   entityCategory:m('Clinical','Financial','Administrative','Operational','Master Data','Other'),
-  kpiLayer:m('Cause','Driver','Effect'),
   polarity:m('Higher is Better','Lower is Better'),
   unit:m('%','Currency (SAR)','Currency (EGP)','Count','Days','Score','Ratio'),
   thresholdSev:m('Low','Medium','High','Critical'),
@@ -149,8 +148,15 @@ function recId(rec){ for(const k in rec){ if(/id$/i.test(k) && !k.includes('@') 
 function qstr(o){const p=[];if(o.select)p.push('$select='+o.select);if(o.filter)p.push('$filter='+o.filter);if(o.orderby)p.push('$orderby='+o.orderby);if(o.top)p.push('$top='+o.top);return p.length?'?'+p.join('&'):'';}
 async function L(entity,o){ if(!HAS)return []; try{return await host.list(entity,o||{});}catch(e){console.error('list',entity,e);toast('Load failed',(e&&e.message)||entity,true);return [];} }
 async function G(entity,id){ if(!HAS)return null; try{return await host.get(entity,id);}catch(e){console.error('get',entity,e);return null;} }
-async function C(entity,data){ await assertTextFits(entity,data); const id=await host.create(entity,data); return String(id||'').replace(/[{}]/g,''); }
-async function U(entity,id,data){ await assertTextFits(entity,data); return host.update(entity,id,data); }
+/* Dataverse's SQL "index entry exceeds the maximum length" error, in words a user can act on (Bug 90541). */
+function readableWriteError(e){
+  const msg=(e&&e.message)||'';
+  if(!/index entry of length|exceeds the maximum length of \d+ bytes/i.test(msg)) return e;
+  console.error('write failed: search index entry too long',e);
+  return new Error('The name is too long to be saved and searched. Shorten the name and try again.');
+}
+async function C(entity,data){ await assertTextFits(entity,data); let id; try{id=await host.create(entity,data);}catch(e){throw readableWriteError(e);} return String(id||'').replace(/[{}]/g,''); }
+async function U(entity,id,data){ await assertTextFits(entity,data); try{return await host.update(entity,id,data);}catch(e){throw readableWriteError(e);} }
 async function D(entity,id){ if(!HAS)return; return host.remove(entity,id); }
 /* @odata.bind using the real navigation-property name discovered from metadata */
 function B(parentEntity,field,targetEntity,id){
@@ -191,9 +197,18 @@ const TEXT_INPUTS=()=>({
   ok_name:[T.orgoutput,PRIMARY[T.orgoutput]],
 });
 const _textLimits={};
+/* A table's name column is in Dataverse's Quick Find index, whose entries can hold at most 1700 bytes: the name
+   (2 bytes a character) plus the 16-byte record id. So a name can have at most 842 characters, even when the column
+   allows more; a longer one fails on save with an unreadable SQL error (Bug 90541). */
+const SEARCH_INDEX_MAX_CHARS=842;
+function capIndexedName(entity,limits){
+  const lim=limits[PRIMARY[entity]];
+  if(lim&&lim.max>SEARCH_INDEX_MAX_CHARS) limits[PRIMARY[entity]]={...lim,max:SEARCH_INDEX_MAX_CHARS};
+  return limits;
+}
 function textLimitsFor(entity){
   if(!HAS||!host.textLimits) return Promise.resolve({});
-  if(!_textLimits[entity]) _textLimits[entity]=host.textLimits(entity).catch(e=>{console.warn('text limits',entity,e);delete _textLimits[entity];return {};});
+  if(!_textLimits[entity]) _textLimits[entity]=host.textLimits(entity).then(l=>capIndexedName(entity,{...l})).catch(e=>{console.warn('text limits',entity,e);delete _textLimits[entity];return {};});
   return _textLimits[entity];
 }
 function textLimitNote(el){
@@ -228,7 +243,47 @@ async function textTooLong(entity,data){
   }
   return '';
 }
-async function assertTextFits(entity,data){ const msg=await textTooLong(entity,data); if(msg) throw new Error(msg); }
+/* Number ranges (Bug 90614). Each number box maps to the column it is saved into; the column's lowest and highest
+   allowed values come from Dataverse metadata, are set on the box, and are checked before anything is saved. */
+const NUMBER_INPUTS=()=>({
+  pa_seq:[T.path,F.path.seq], dr_weight:[T.driver,F.drv.weight], dr_order:[T.driver,F.drv.order], sb_weight:[T.driver,F.drv.weight],
+});
+const _numberLimits={};
+function numberLimitsFor(entity){
+  if(!HAS||!host.numberLimits) return Promise.resolve({});
+  if(!_numberLimits[entity]) _numberLimits[entity]=host.numberLimits(entity).catch(e=>{console.warn('number limits',entity,e);delete _numberLimits[entity];return {};});
+  return _numberLimits[entity];
+}
+function applyNumberLimits(){
+  const map=NUMBER_INPUTS();
+  Object.keys(map).forEach(id=>{
+    const el=document.getElementById(id); if(!el||el.dataset.nlim) return;
+    el.dataset.nlim='1';
+    const [entity,column]=map[id];
+    numberLimitsFor(entity).then(limits=>{
+      const lim=limits[column]; if(!lim||!el.isConnected) return;
+      if(lim.min!=null) el.min=String(lim.min);
+      if(lim.max!=null) el.max=String(lim.max);
+    });
+  });
+}
+const rangeText=lim=>lim.min!=null&&lim.max!=null?'between '+lim.min+' and '+lim.max:lim.min!=null?'at least '+lim.min:'at most '+lim.max;
+async function numberOutOfRange(entity,data){
+  const limits=await numberLimitsFor(entity);
+  for(const k of Object.keys(data||{})){
+    const v=data[k],lim=limits[k];
+    if(!lim||typeof v!=='number'||Number.isNaN(v)) continue;
+    if((lim.min!=null&&v<lim.min)||(lim.max!=null&&v>lim.max)) return '"'+(lim.label||k)+'" must be '+rangeText(lim)+' (you entered '+v+'); change it and try again.';
+  }
+  return '';
+}
+/* Why a record cannot be written as it stands, or null: a text that is too long, or a number out of range. */
+async function valueProblem(entity,data){
+  const long=await textTooLong(entity,data); if(long) return {title:'Text too long',msg:long};
+  const range=await numberOutOfRange(entity,data); if(range) return {title:'Invalid number',msg:range};
+  return null;
+}
+async function assertTextFits(entity,data){ const p=await valueProblem(entity,data); if(p) throw new Error(p.msg); }
 /* Cuts a generated (not user-typed) value to its column's limit. */
 async function fitGenerated(entity,column,value){ const lim=(await textLimitsFor(entity))[column]; return lim&&value.length>lim.max?value.slice(0,lim.max):value; }
 
@@ -545,7 +600,7 @@ function buildCombo(sel){
 }
 let _enhBusy=false,_enhQ=false;
 function enhanceSelects(rootEl){if(_enhBusy)return;_enhBusy=true;try{const r=rootEl||document;const sels=r.querySelectorAll?r.querySelectorAll('select:not([data-enh])'):[];Array.prototype.forEach.call(sels,buildCombo);}catch(e){}finally{_enhBusy=false;}}
-function queueEnhance(){if(_enhQ)return;_enhQ=true;const run=function(){_enhQ=false;enhanceSelects(document);applyTextLimits();};(window.requestAnimationFrame||function(f){setTimeout(f,16);})(run);}
+function queueEnhance(){if(_enhQ)return;_enhQ=true;const run=function(){_enhQ=false;enhanceSelects(document);applyTextLimits();applyNumberLimits();};(window.requestAnimationFrame||function(f){setTimeout(f,16);})(run);}
 function initSelectSearch(){try{enhanceSelects(document);const mo=new MutationObserver(function(muts){for(let i=0;i<muts.length;i++){if(muts[i].addedNodes&&muts[i].addedNodes.length){queueEnhance();break;}}});mo.observe(document.body,{childList:true,subtree:true});}catch(e){}}
 function cacheKey(entity){return entity===T.dept?'dept':entity===T.func?'func':entity===T.role?'role':entity===T.section?'section':entity===T.process?'process':entity===T.kpi?'kpi':entity===T.entity?'entity':entity===T.region?'region':entity===T.bu?'bu':'';}
 
@@ -584,8 +639,7 @@ async function bindingState(){
   const [edges,data]=await Promise.all([driverEdges(),rawList(T.kpi,'$select='+rawSelectCols(T.kpi,[],[])+'&$filter='+F.kpi.rtype+' eq '+REC_DATA)]);
   return {edges,data:new Set(data.map(r=>recId(r).toLowerCase()))};
 }
-/* Only KPIs can be bound; a Data record is a raw figure, not a KPI (Bug 86207). The KPI Layer (Cause / Driver / Effect)
-   is for information and does not restrict bindings. */
+/* Only KPIs can be bound; a Data record is a raw figure, not a KPI (Bug 86207). */
 const DATA_TITLE='Only KPIs can be bound';
 const dataRefusal=name=>'"'+(name||'This record')+'" is a Data record, not a KPI, so it cannot be used in a binding';
 /* Why "driver" cannot be bound under "kpi", or '' when it can. ignoreId = the binding being changed. */
@@ -743,8 +797,8 @@ const DRV_XLS_HEAD=()=>['driver id','KPI','KPI id','Driver KPI','Driver KPI id',
 // Record Type (cr18c_recordtype): 1 = KPI, 2 = Data. Records saved before the column existed count as KPI.
 const REC_KPI=1, REC_DATA=2;
 const kpiRecType=k=>+(k&&k[F.kpi.rtype])===REC_DATA?REC_DATA:REC_KPI;
-/* A Data record has no KPI Type or KPI Layer: they are locked, and cleared when a record becomes Data (Bug 86400). */
-const NO_TYPE_LAYER=()=>({[F.kpi.ktype]:null,[F.kpi.layer]:null});
+/* A Data record has no KPI Type: it is locked, and cleared when a record becomes Data (Bug 86400). */
+const NO_KPI_TYPE=()=>({[F.kpi.ktype]:null});
 function KCOLS(){return [
   {h:'id',exp:k=>recId(k),key:true},
   {h:'KPI Code',exp:k=>k[F.kpi.code]||''},
@@ -753,7 +807,6 @@ function KCOLS(){return [
   {h:'Business Definition',exp:k=>k[F.kpi.def]||'',imp:(p,v)=>{p[F.kpi.def]=v;}},
   {h:'Record Type',exp:k=>CH.recordType[kpiRecType(k)],imp:(p,v)=>{const x=chVal(CH.recordType,v);if(x!=null)p[F.kpi.rtype]=x;}},
   {h:'KPI Type',exp:k=>CH.kpiType[k[F.kpi.ktype]]||'',imp:(p,v)=>{const x=chVal(CH.kpiType,v);if(x!=null)p[F.kpi.ktype]=x;}},
-  {h:'KPI Layer',exp:k=>CH.kpiLayer[k[F.kpi.layer]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLayer,v);if(x!=null)p[F.kpi.layer]=x;}},
   {h:'Polarity',exp:k=>CH.polarity[k[F.kpi.pol]]||'',imp:(p,v)=>{const x=chVal(CH.polarity,v);if(x!=null)p[F.kpi.pol]=x;}},
   {h:'Department',exp:k=>lnm(k,F.kpi.dept)||'',impRef:{field:F.kpi.dept,entity:T.dept}},
   {h:'Function',exp:k=>lnm(k,F.kpi.func)||'',impRef:{field:F.kpi.func,entity:T.func}},
@@ -772,8 +825,8 @@ function KCOLS(){return [
   {h:'KPI Level',exp:k=>CH.kpiLevel[k[F.kpi.level]]||'',imp:(p,v)=>{const x=chVal(CH.kpiLevel,v);if(x!=null)p[F.kpi.level]=x;}},
   {h:'Status',exp:k=>CH.kpiStatus[k[F.kpi.status]]||'',imp:(p,v)=>{const x=chVal(KPI_STATUS_SETTABLE(),v);if(x!=null)p[F.kpi.status]=x;}}
 ];}
-const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['KPI Layer',CH.kpiLayer],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],...(SHOW_THRESHOLDS?[['Threshold Severity',CH.thresholdSev]]:[]),['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',KPI_STATUS_SETTABLE()],['Impact',CH.impactDir]];
-const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'KPI Layer':{ch:'KPI Layer'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
+const CHOICE_DEFS=()=>[['Record Type',CH.recordType],['KPI Type',CH.kpiType],['Polarity',CH.polarity],['Unit of Measure',CH.unit],['Aggregation Rule',CH.aggRule],...(SHOW_THRESHOLDS?[['Threshold Severity',CH.thresholdSev]]:[]),['Source System',CH.sourceSystem],['Refresh Frequency',CH.refreshFreq],['Measurement Frequency',CH.measurementFreq],['Tech Owner',CH.techOwner],['Region',CH.region],['KPI Level',CH.kpiLevel],['Status',KPI_STATUS_SETTABLE()],['Impact',CH.impactDir]];
+const KVALID={'Record Type':{ch:'Record Type'},'KPI Type':{ch:'KPI Type'},'Polarity':{ch:'Polarity'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Section':{ref:'Ref_Section'},'Process':{ref:'Ref_Process'},'Unit of Measure':{ch:'Unit of Measure'},'Aggregation Rule':{ch:'Aggregation Rule'},'Source System':{ch:'Source System'},'Refresh Frequency':{ch:'Refresh Frequency'},'Measurement Frequency':{ch:'Measurement Frequency'},'Tech Owner':{ch:'Tech Owner'},'Region':{ch:'Region'},'KPI Level':{ch:'KPI Level'},'Status':{ch:'Status'}};
 async function exportKpis(){
   const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
   const all=await L(T.kpi,{filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]});
@@ -884,7 +937,7 @@ async function importKpis(file){
         if(c.imp)c.imp(p,v);else if(c.impRef&&v){const rid=resolveRef(c.impRef.entity,v);if(rid)Object.assign(p,B(T.kpi,c.impRef.field,c.impRef.entity,rid));}});
       // The sheet's Record Type decides, or the saved one when the sheet does not say.
       const saved=id&&(CACHE.kpi||[]).find(k=>recId(k).toLowerCase()===id.toLowerCase());
-      if(kpiRecType(p[F.kpi.rtype]!=null?p:saved)===REC_DATA)Object.assign(p,NO_TYPE_LAYER());
+      if(kpiRecType(p[F.kpi.rtype]!=null?p:saved)===REC_DATA)Object.assign(p,NO_KPI_TYPE());
       try{
         if(id&&/[0-9a-f-]{36}/i.test(id)){if(!Object.keys(p).length){skipped++;errors.push('KPI row '+rowNo+': nothing to update');}else{await U(T.kpi,id,p);updated++;}}
         else{if(!p[PRIMARY[T.kpi]]){skipped++;errors.push('KPI row '+rowNo+': no KPI Name — skipped');}
@@ -1276,7 +1329,7 @@ async function viewProcess(id){
       (rels.length?`<div class="table-wrap"><table><thead><tr><th>Entity</th><th>Note</th><th>Status</th><th></th></tr></thead><tbody>`+
       rels.map(r=>{const rid=recId(r);return `<tr><td><strong>${esc(lnm(r,F.rel.entity)||'—')}</strong><small>${esc(r[PRIMARY[T.related]]||'')}</small></td><td>${esc(r[F.rel.desc]||'—')}</td><td>${statusBadge(fv(r,F.rel.status))}</td><td style="text-align:right"><button class="btn danger sm" onclick="delRelatedEntity('${id}','${rid}')">Remove</button></td></tr>`;}).join('')+`</tbody></table></div>`:`<div class="empty">No related entities yet. Click <b>+ Add Related Entity</b> to attach one from the dictionary.</div>`);
   } else if(tab==='KPIs'){
-    panel=kpis.length?`<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Layer</th><th>Status</th></tr></thead><tbody>`+kpis.map(k=>`<tr onclick="go('#/setup/kpis/${recId(k)}')"><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${esc(fv(k,F.kpi.layer)||'—')}</td><td>${statusBadge(fv(k,F.kpi.status))}</td></tr>`).join('')+`</tbody></table></div>`:`<div class="empty">No KPI measures this process yet.</div>`;
+    panel=kpis.length?`<div class="table-wrap"><table><thead><tr><th>KPI</th><th>Status</th></tr></thead><tbody>`+kpis.map(k=>`<tr onclick="go('#/setup/kpis/${recId(k)}')"><td><strong>${esc(nameOf(T.kpi,k))}</strong><small>${esc(k[F.kpi.code]||'')}</small></td><td>${statusBadge(fv(k,F.kpi.status))}</td></tr>`).join('')+`</tbody></table></div>`:`<div class="empty">No KPI measures this process yet.</div>`;
   } else if(tab==='Change Requests'){
     panel=`<div class="section-toolbar"><h2>Change Requests (${crs.length})</h2><button class="btn primary sm" onclick="pcrDrawer('${id}')">+ New Change Request</button></div>`+
       `<div class="inline-note">Raise a change request to record the reason a process needs to change. Created By &amp; Created On are captured automatically by Dataverse.</div>`+
@@ -1527,7 +1580,7 @@ async function viewKpiHierarchy(){
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     // Same inclusive Region rule as the catalogue list: a KPI with no Region belongs to every Region.
     if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.layer},${F.kpi.ktype},${F.kpi.rtype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
+    const kSel=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.ktype},${F.kpi.rtype},${F.kpi.status},_${F.kpi.func}_value,_${F.kpi.process}_value`;
     const [all,drv]=await Promise.all([
       L(T.kpi,{select:kSel,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
@@ -1804,12 +1857,12 @@ async function viewKpi(id){
   const kEdit=Object.assign({__id:id},k);
   const isData=kpiRecType(k)===REC_DATA;   // Data records do not show KPI-only fields
   $('#view').innerHTML=`<button class="back" onclick="go('#/setup/kpis')">← Back to KPI Catalogue</button>
-    <div class="record-head"><div><div class="eyebrow">${isData?'Data':'KPI · Layer '+esc(fv(k,F.kpi.layer)||'')}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
+    <div class="record-head"><div><div class="eyebrow">${isData?'Data':'KPI'}</div><h1>${esc(nameOf(T.kpi,k))}</h1>
       <span class="mono">${esc(k[F.kpi.ctx]||'')}</span> &nbsp; ${recTypePill(k)} ${statusBadge(st)}</div>
       <div class="head-actions"><button class="btn" onclick="editKpi('${id}')">Edit</button></div></div>
     <div class="overview-grid" style="margin-top:16px">
       <div class="surface"><h3>Identity &amp; Formula</h3><dl class="details">
-        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Record Type</dt><dd>${CH.recordType[kpiRecType(k)]}</dd>${isData?'':`<dt>KPI Type</dt><dd>${esc(fv(k,F.kpi.ktype)||'—')}</dd><dt>Layer</dt><dd>${esc(fv(k,F.kpi.layer)||'—')}</dd>`}<dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
+        <dt>KPI Code</dt><dd class="mono">${esc(k[F.kpi.code]||'—')}</dd><dt>Record Type</dt><dd>${CH.recordType[kpiRecType(k)]}</dd>${isData?'':`<dt>KPI Type</dt><dd>${esc(fv(k,F.kpi.ktype)||'—')}</dd>`}<dt>Polarity</dt><dd>${esc(fv(k,F.kpi.pol)||'—')}</dd>
         <dt>Unit</dt><dd>${esc(fv(k,F.kpi.unit)||'—')}</dd>${isData?'':`<dt>Formula</dt><dd>${esc(k[F.kpi.formula]||'—')}</dd>`}
         ${SHOW_THRESHOLDS?`<dt>Threshold</dt><dd>${esc(fv(k,F.kpi.sev)||'—')}</dd>`:''}<dt>Source</dt><dd>${esc(fv(k,F.kpi.src)||'—')}</dd></dl></div>
       <div class="surface"><h3>${SHOW_RACI?'Scope &amp; RACI':'Scope'}</h3><dl class="details">
@@ -1830,7 +1883,7 @@ async function viewKpi(id){
    (review date / comment, Pending BI Review status) are kept until their disposition is confirmed. */
 /* ---- KPI builder: author-stage fields ---- */
 const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookups excluded
-  identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_rtype','Record Type'],['k_ktype','KPI Type'],['k_layer','KPI Layer'],['k_pol','Polarity']],
+  identity:[['k_name','KPI Name'],['k_bname','KPI Business Name'],['k_def','Business Definition'],['k_rtype','Record Type'],['k_ktype','KPI Type'],['k_pol','Polarity']],
   process:[['k_proc','Primary Process']],
   formula:[['k_formula','KPI Formula'],['k_unit','Unit of Measure'],['k_agg','Aggregation Rule']],
   thresholds:[['k_sev','Threshold Severity']]
@@ -1838,8 +1891,8 @@ const KREQ = {  // mandatory at author stage (★M, User-screen) — role lookup
 // A Data record (Record Type = Data) needs only: KPI Name, Business Name, Polarity, Primary Process,
 // Unit of Measure and Aggregation Rule (Department / Function come from the scope).
 // These KPI-only fields are hidden for it, not validated, and cleared on save:
-const KDATA_HIDDEN=new Set(['k_def','k_ktype','k_layer','k_formula']);
-const kpiOnlyFields=()=>[F.kpi.def,F.kpi.ktype,F.kpi.layer,F.kpi.formula];
+const KDATA_HIDDEN=new Set(['k_def','k_ktype','k_formula']);
+const kpiOnlyFields=()=>[F.kpi.def,F.kpi.ktype,F.kpi.formula];
 const KTABS=['Identity','Scope','Process & Paths','Formula','Thresholds & Rules','RACI','Drivers','Cross-Function'];
 // RACI is hidden until the org design is finalised. Step numbers stay fixed, and role values already on a KPI are kept on save.
 const SHOW_RACI=false;
@@ -1847,10 +1900,10 @@ const SHOW_RACI=false;
 const KSTEPS=KTABS.map((n,i)=>({n,step:i+1})).filter(t=>(SHOW_RACI||t.n!=='RACI')&&(SHOW_THRESHOLDS||t.n!=='Thresholds & Rules'));
 // A Data record has no driver bindings, so its builder has no Drivers step.
 const kpiSteps=isData=>isData?KSTEPS.filter(t=>t.n!=='Drivers'):KSTEPS;
-const reqTabOf={k_name:1,k_bname:1,k_def:1,k_rtype:1,k_ktype:1,k_layer:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
+const reqTabOf={k_name:1,k_bname:1,k_def:1,k_rtype:1,k_ktype:1,k_pol:1,k_proc:3,k_formula:4,k_unit:4,k_agg:4,k_sev:5};
 
 
-const KDEFAULTS=()=>{const o={};o[F.kpi.rtype]=REC_KPI;o[F.kpi.ktype]=620930000;o[F.kpi.layer]=2;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
+const KDEFAULTS=()=>{const o={};o[F.kpi.rtype]=REC_KPI;o[F.kpi.ktype]=620930000;o[F.kpi.pol]=1;o[F.kpi.unit]=1;o[F.kpi.agg]=989230000;if(SHOW_THRESHOLDS)o[F.kpi.sev]=2;return o;};
 function newKpi(){
   if(!APP.ctx.dept||!APP.ctx.func){toast('Pick scope first','Set Department and Function in the context bar before creating a KPI',true);return;}
   APP._kediting=''; APP._kstep=1;
@@ -1862,7 +1915,7 @@ async function editKpi(id){
   const d={ __drivers:[],__paths:[],__cross:[],__rules:[] };
   Object.assign(d, KDEFAULTS());  // defaults underneath, so unset choices are still valid/editable
   // scalar + choice fields
-  ['rtype','ktype','layer','pol','level','region','unit','agg','sev','src','ref','mfreq','tech'].forEach(f=>{ if(k[F.kpi[f]]!==undefined&&k[F.kpi[f]]!==null)d[F.kpi[f]]=k[F.kpi[f]]; });
+  ['rtype','ktype','pol','level','region','unit','agg','sev','src','ref','mfreq','tech'].forEach(f=>{ if(k[F.kpi[f]]!==undefined&&k[F.kpi[f]]!==null)d[F.kpi[f]]=k[F.kpi[f]]; });
   [PRIMARY[T.kpi],F.kpi.code,F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(f=>{ if(k[f]!=null)d[f]=k[f]; });
   // lookups
   d.__proc=lid(k,F.kpi.process)||''; d.__section=lid(k,F.kpi.section)||''; d.__dept=lid(k,F.kpi.dept)||''; d.__func=lid(k,F.kpi.func)||'';
@@ -1899,8 +1952,7 @@ function kpiBuilder(){
     <div class="field wide"><span>KPI Business Name ${M}</span><input id="k_bname" value="${esc(g(F.kpi.bname,'')||'')}"></div>
     ${isData?'':`<div class="field wide"><span>Business Definition ${M}</span><textarea id="k_def">${esc(g(F.kpi.def,'')||'')}</textarea></div>`}
     <div class="field"><span>Record Type ${M}</span><select id="k_rtype" onchange="rebuildKpi()">${selOpts(CH.recordType,g(F.kpi.rtype,REC_KPI))}</select><small class="field-hint">Choose <strong>Data</strong> if it is not a KPI type (a raw figure, count or input value).</small></div>
-    ${isData?'':`<div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>
-    <div class="field"><span>KPI Layer ${M}</span><select id="k_layer">${selOpts(CH.kpiLayer,g(F.kpi.layer,2))}</select></div>`}
+    ${isData?'':`<div class="field"><span>KPI Type ${M}</span><select id="k_ktype">${selOpts(CH.kpiType,g(F.kpi.ktype,620930000))}</select></div>`}
     <div class="field"><span>Polarity ${M}</span><select id="k_pol">${selOpts(CH.polarity,g(F.kpi.pol,1))}</select></div></div>
     <div class="inline-note">KPI Code &amp; Context ID are generated on save.</div>`;
   else if(step===2) f=`<div class="form-grid">
@@ -1908,9 +1960,9 @@ function kpiBuilder(){
     <div class="field"><span>Function</span><select id="k_func" disabled>${refOpts(T.func,id?(d.__func||APP.ctx.func):APP.ctx.func)}</select></div>
     <div class="field wide"><span>Section <small style="color:var(--text-muted)">(optional)</small></span><select id="k_section"><option value="">— none —</option>${refOpts(T.section,d.__section||'')}</select></div></div>
     <div class="inline-note">Department &amp; Function are inherited from the context bar and locked. Sector is derived automatically.</div>`;
-  else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>${kpiNoProcNote(kdept,kfunc)}`
+  else if(step===3) f=`<div class="form-grid"><div class="field wide"><span>Primary Process ${M} <small style="color:var(--text-muted)">(this KPI\u2019s department &amp; function)</small></span><select id="k_proc" onchange="rebuildKpi()"><option value="">— select —</option>${procOptsFiltered(kdept,kfunc,d.__proc||'',false,'')}</select></div></div>${kpiNoProcNote(kdept,kfunc)}`
     + relatedSection('paths','Process Paths',['Type','Process','Seq'],d.__paths.map(p=>[CH.pathType[p.type]||'—',p.processName||refName(T.process,p.process),p.seq]),
-      `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,'',d.__paths.map(p=>p.process))}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
+      `<select id="pa_type">${selOpts(CH.pathType,1)}</select><select id="pa_proc"><option value="">Process…</option>${procOptsFiltered(kdept,kfunc,'',false,d.__proc||'',d.__paths.map(p=>p.process))}</select><input id="pa_seq" type="number" placeholder="Seq" style="max-width:80px"><button class="btn sm primary" onclick="addPath()">Add</button>`);
   else if(step===4) f=`<div class="form-grid">
     ${isData?'':`<div class="field wide"><span>KPI Formula (business expression) ${M}</span><textarea id="k_formula" placeholder="e.g. Booked Patients / Total Leads × 100">${esc(g(F.kpi.formula,'')||'')}</textarea></div>`}
     <div class="field"><span>Unit of Measure ${M}</span><select id="k_unit" onchange="rebuildKpi()">${selOpts(CH.unit,g(F.kpi.unit,1))}</select></div>
@@ -1951,10 +2003,13 @@ function delRelated(kind,i){collectKpi();const map={drivers:'__drivers',paths:'_
   if(removed&&removed.__id){(APP._kdraft[dmap[kind]]=APP._kdraft[dmap[kind]]||[]).push(removed.__id);} // queue the existing record for deletion on Save
   rebuildKpi();}
 const gv=k=>{const e=document.getElementById(k);return e?e.value:'';};
-function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Process required','',true);return;}const seq=gv('pa_seq');if(!seq){toast('Sequence required','',true);return;}
+async function addPath(){collectKpi();const proc=gv('pa_proc');if(!proc){toast('Process required','',true);return;}const seq=gv('pa_seq');if(!seq){toast('Sequence required','',true);return;}
   if(APP._kdraft.__proc&&APP._kdraft.__proc===proc){toast('Same as Primary Process','This process is already the KPI’s Primary Process — choose a different process for the path',true);return;}
   if(APP._kdraft.__paths.some(x=>x.process===proc)){toast('Process already added','This process is already in this KPI\u2019s path list',true);return;}
   if(APP._kdraft.__paths.some(x=>+x.seq===+seq)){toast('Sequence already used','Another path on this KPI already uses this sequence',true);return;}
+  const draft=APP._kdraft,range=await numberOutOfRange(T.path,{[F.path.seq]:+seq});
+  if(range){toast('Invalid number',range,true);return;}
+  if(APP._kdraft!==draft)return;   // the form was closed or reopened meanwhile
   APP._kdraft.__paths.push({type:+gv('pa_type'),process:proc,processName:refName(T.process,proc),seq:+seq});rebuildKpi();}
 function addRule(){collectKpi();const name=gv('ru_name').trim();if(!name){toast('Rule name required','',true);return;}if(!gv('ru_val')){toast('Threshold value required','',true);return;}if(!gv('ru_dur').trim()){toast('Duration required','',true);return;}if(!gv('ru_due')){toast('Due days required','',true);return;}APP._kdraft.__rules.push({name,op:+gv('ru_op'),val:+gv('ru_val'),dur:gv('ru_dur'),action:+gv('ru_action'),owner:gv('ru_owner'),due:+gv('ru_due'),appr:document.getElementById('ru_appr').checked});rebuildKpi();}
 async function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Driver KPI required','',true);return;}if(SHOW_INV_ORDER&&!gv('dr_order')){toast('Investigation order required','',true);return;}
@@ -1962,8 +2017,9 @@ async function addDriver(){collectKpi();const dk=gv('dr_kpi');if(!dk){toast('Dri
   if(APP._kdraft.__drivers.some(x=>x.driver===dk)){toast('Driver already added','This KPI is already bound as a driver',true);return;}
   if(SHOW_INV_ORDER&&APP._kdraft.__drivers.some(x=>+x.order===ord)){toast('Order already used','Another driver on this KPI already uses this investigation order',true);return;}
   const item={driver:dk,driverName:refName(T.kpi,dk),dir:+gv('dr_dir'),weight:gv('dr_weight')===''?null:+gv('dr_weight'),order:ord,desc:gv('dr_desc')};
-  const draft=APP._kdraft,state=await bindingState();
+  const draft=APP._kdraft,[state,range]=await Promise.all([bindingState(),numberOutOfRange(T.driver,{[F.drv.weight]:item.weight==null?undefined:item.weight,[F.drv.order]:item.order})]);
   if(APP._kdraft!==draft)return;   // the form was closed or reopened meanwhile
+  if(range){toast('Invalid number',range,true);return;}
   if(state.data.has(dk.toLowerCase())){toast(DATA_TITLE,dataRefusal(item.driverName),true);return;}
   // A new KPI is not below anything yet, so only an existing one can close a loop.
   const loop=APP._kediting?bindingLoop(state.edges,APP._kediting,dk):'';
@@ -1974,7 +2030,7 @@ function addCross(){collectKpi();const fn=gv('cf_func');if(!fn){toast('Contribut
 function collectKpi(){
   const g=k=>{const e=document.getElementById(k);return e?e.value:undefined;};
   const txt={k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_num:F.kpi.num,k_den:F.kpi.den,k_inv:F.kpi.inv,k_dsfact:F.kpi.dsfact};
-  const cho={k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech};
+  const cho={k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech};
   const look={k_proc:'__proc',k_section:'__section',k_owner:'__owner',k_fowner:'__fowner',k_aowner:'__aowner',k_eowner:'__eowner',k_dataowner:'__dataowner'};
   Object.keys(txt).forEach(k=>{const v=g(k);if(v!==undefined)APP._kdraft[txt[k]]=v;});
   Object.keys(cho).forEach(k=>{const v=g(k);if(v!==undefined&&v!=='')APP._kdraft[cho[k]]=+v;});
@@ -1998,7 +2054,7 @@ async function saveKpi(){
     if(+d[F.kpi.rtype]===REC_DATA&&KDATA_HIDDEN.has(idk)) continue;   // KPI-only fields are hidden for Data records
     const fieldKey = ({k_name:PRIMARY[T.kpi],k_bname:F.kpi.bname,k_def:F.kpi.def,k_formula:F.kpi.formula,k_dsfact:F.kpi.dsfact})[idk];
     const lookKey = ({k_proc:'__proc'})[idk];
-    const choKey = ({k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_layer:F.kpi.layer,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
+    const choKey = ({k_rtype:F.kpi.rtype,k_ktype:F.kpi.ktype,k_pol:F.kpi.pol,k_level:F.kpi.level,k_region:F.kpi.region,k_unit:F.kpi.unit,k_agg:F.kpi.agg,k_sev:F.kpi.sev,k_src:F.kpi.src,k_ref:F.kpi.ref,k_mfreq:F.kpi.mfreq,k_tech:F.kpi.tech})[idk];
     const val = fieldKey?d[fieldKey] : lookKey?d[lookKey] : choKey?d[choKey] : undefined;
     if(val===undefined||val===null||String(val).trim()===''){ toast('Missing required field',label+' is required',true); gotoReqTab(idk); return; }
   }
@@ -2006,7 +2062,7 @@ async function saveKpi(){
   const payload={};
   payload[PRIMARY[T.kpi]]=d[PRIMARY[T.kpi]];
   [F.kpi.bname,F.kpi.def,F.kpi.formula,F.kpi.num,F.kpi.den,F.kpi.inv,F.kpi.dsfact].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
-  [F.kpi.rtype,F.kpi.ktype,F.kpi.layer,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,...(SHOW_THRESHOLDS?[F.kpi.sev]:[]),F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
+  [F.kpi.rtype,F.kpi.ktype,F.kpi.pol,F.kpi.level,F.kpi.region,F.kpi.unit,F.kpi.agg,...(SHOW_THRESHOLDS?[F.kpi.sev]:[]),F.kpi.src,F.kpi.ref,F.kpi.mfreq,F.kpi.tech].forEach(fk=>{if(d[fk]!==undefined)payload[fk]=d[fk];});
   if(+d[F.kpi.rtype]===REC_DATA) kpiOnlyFields().forEach(fk=>{payload[fk]=null;});   // a Data record keeps no KPI-only values
   if(!id){payload[F.kpi.status]=1;payload[F.kpi.phase]=1;}
   const deptId=id?(d.__dept||APP.ctx.dept):APP.ctx.dept, funcId=id?(d.__func||APP.ctx.func):APP.ctx.func;
@@ -2019,13 +2075,14 @@ async function saveKpi(){
   if(d.__aowner)Object.assign(payload,B(T.kpi,F.kpi.aowner,T.role,d.__aowner));
   if(d.__eowner)Object.assign(payload,B(T.kpi,F.kpi.eowner,T.role,d.__eowner));
   if(d.__dataowner)Object.assign(payload,B(T.kpi,F.kpi.dataowner,T.role,d.__dataowner));
-  // Check every record this save will write before writing the first one, so a too-long value never
-  // leaves the KPI saved with its related records missing (Bug 85585).
+  // Check every record this save will write before writing the first one, so a too-long text or an out-of-range
+  // number never leaves the KPI saved with its related records missing (Bug 85585, Bug 90614).
   const staged=[[T.kpi,payload],
-    ...(+d[F.kpi.rtype]!==REC_DATA?d.__drivers.filter(x=>!x.__id&&x.desc).map(x=>[T.driver,{[F.drv.desc]:x.desc}]):[]),
+    ...(+d[F.kpi.rtype]!==REC_DATA?d.__drivers.filter(x=>!x.__id).map(x=>[T.driver,{[F.drv.desc]:x.desc||undefined,[F.drv.weight]:x.weight==null?undefined:x.weight,[F.drv.order]:x.order==null?undefined:x.order}]):[]),
+    ...d.__paths.filter(x=>!x.__id).map(x=>[T.path,{[F.path.seq]:x.seq}]),
     ...d.__cross.filter(x=>!x.__id&&x.type).map(x=>[T.crossfn,{[F.cf.type]:x.type}]),
     ...(SHOW_THRESHOLDS?d.__rules.filter(x=>!x.__id).map(x=>[T.rule,{[F.rul.name]:x.name,[F.rul.dur]:x.dur}]):[])];
-  for(const [ent,rec] of staged){ const msg=await textTooLong(ent,rec); if(msg){ toast('Text too long',msg,true); return; } }
+  for(const [ent,rec] of staged){ const p=await valueProblem(ent,rec); if(p){ toast(p.title,p.msg,true); return; } }
   const created=[];let updated=false;
   const addRelated=async(ent,rec,item)=>{const rid=await C(ent,rec);created.push({ent,id:rid,keep:v=>{item.__id=v;}});};
   try{
@@ -2151,7 +2208,7 @@ async function viewSetupKpis(){
   // All departments is the cleared default. Fetching every KPI, then building an editable
   // row for each one, locks the page and the Power Platform calls behind it.
   if(!APP.ctx.dept){
-    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+
+    $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+
       `<div class="empty">▦<strong>Select a Department</strong><span>All departments is the default. Choose one department above to load its KPIs.</span></div>`;
     return;
   }
@@ -2171,7 +2228,7 @@ async function viewSetupKpis(){
     // as belonging to every Region rather than excluded from all of them (same reasoning already
     // applied to Business Unit's ownership field earlier in this build).
     if(APP._suRegion)c.push(`(_${F.kpi.regionLk}_value eq ${APP._suRegion} or _${F.kpi.regionLk}_value eq null)`);
-    const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.rtype},${F.kpi.ktype},${F.kpi.agg},${F.kpi.layer},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
+    const selStr=`${PRIMARY[T.kpi]},${F.kpi.code},${F.kpi.rtype},${F.kpi.ktype},${F.kpi.agg},_${F.kpi.dept}_value,_${F.kpi.func}_value,_${F.kpi.process}_value,_${F.kpi.regionLk}_value,${F.owningBu}`;
     const filterStr=c.join(' and ');
     // rawList (not L()) so a rejected filter surfaces its real Dataverse message here instead of
     // being swallowed into a generic toast — same technique that already paid off on Org Linkage.
@@ -2187,10 +2244,10 @@ async function viewSetupKpis(){
   }
   if(_kcatCache.gen!==gen)return;
   const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):''].filter(Boolean).join(' · ');
-  const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Layer, Function and Process — edit any cell directly, changes save immediately. KPI definitions apply to every Business Unit, so the Business Unit filter does not narrow this list.</div>
+  const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Function and Process — edit any cell directly, changes save immediately. KPI definitions apply to every Business Unit, so the Business Unit filter does not narrow this list.</div>
     <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
-  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · layer · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+body;
+  $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+body;
 }
 /* Hierarchy tab of the catalogue: the driver graph, in the catalogue's scope. */
 async function viewSetupKpiHierarchy(){
@@ -2277,11 +2334,10 @@ function setupKpiTableHtml(){
     // An unset value gets a "— not set —" option; without it the browser shows the first choice as if it were saved.
     const unset=v=>(v==null||v==='')?'<option value="" selected>— not set —</option>':'';
     const choiceOpts=(map,v)=>unset(v)+optList(map).map(o=>`<option value="${o.v}" ${v===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
-    // KPI Type and KPI Layer do not apply to a Data record, so they stay locked even while its row is edited (Bug 86400).
+    // KPI Type does not apply to a Data record, so it stays locked even while its row is edited (Bug 86400).
     const isData=kpiRecType(k)===REC_DATA,notUsed='<span class="kc-unset" title="Not used for Data records">—</span>';
     const typeOpts=choiceOpts(CH.kpiType,k[F.kpi.ktype]);
     const aggOpts=choiceOpts(CH.aggRule,k[F.kpi.agg]);
-    const layerOpts=choiceOpts(CH.kpiLayer,k[F.kpi.layer]);
     const funcOpts=unset(lid(k,F.kpi.func))+procFuncOpts(kDept,lid(k,F.kpi.func));
     /* Process lookup: shows the process currently linked to this KPI, list limited to strategy_process
        records in the SAME Department as the KPI (always keeps the current selection visible even if it
@@ -2296,7 +2352,6 @@ function setupKpiTableHtml(){
       <td>${recTypePill(k)}</td>
       <td>${isData?notUsed:txt(CH.kpiType[k[F.kpi.ktype]])}</td>
       <td>${txt(CH.aggRule[k[F.kpi.agg]])}</td>
-      <td>${isData?notUsed:txt(CH.kpiLayer[k[F.kpi.layer]])}</td>
       <td>${txt(refName(T.func,lid(k,F.kpi.func)))}</td>
       <td>${txt(procRec?nameOf(T.process,procRec)+' · '+(procIsSub(procRec)?'Sub':'Main'):'')}</td>
       <td class="row-actions"><button class="btn sm" onclick="go('#/setup/kpis/${id}')">View</button><button class="btn sm" onclick="setupKcEdit('${id}')">Edit</button></td>
@@ -2307,14 +2362,13 @@ function setupKpiTableHtml(){
       <td><select onchange="setupKcSetChoice('${id}','rtype',this.value)">${choiceOpts(CH.recordType,kpiRecType(k))}</select></td>
       <td>${isData?notUsed:`<select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select>`}</td>
       <td><select onchange="setupKcSetChoice('${id}','agg',this.value)">${aggOpts}</select></td>
-      <td>${isData?notUsed:`<select onchange="setupKcSetChoice('${id}','layer',this.value)">${layerOpts}</select>`}</td>
       <td><select onchange="setupKcSetLookup('${id}','func','${T.func}',this.value)">${funcOpts}</select></td>
       <td><select onchange="setupKcSetLookup('${id}','process','${T.process}',this.value)">${procOpts?unset(lid(k,F.kpi.process))+procOpts:'<option value="">No process in this department</option>'}</select></td>
       <td class="row-actions"><button class="btn sm primary" onclick="setupKcEdit('')">Done</button><button class="btn sm" onclick="editKpi('${id}')" title="Open the KPI builder with every field">All fields</button></td>
     </tr>`;
   }).join('');
   const toolbar=`<div class="kpitree-toolbar">${recTabs}<span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="setupKcExpandAll(true)">Expand all</button><button class="btn sm" onclick="setupKcExpandAll(false)">Collapse all</button></div></div>`;
-  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Record</th><th>Type</th><th>Aggregation</th><th>Layer</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} record(s) · ${all.length-nData} KPI · ${nData} Data</div></div>`;
+  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Record</th><th>Type</th><th>Aggregation</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} record(s) · ${all.length-nData} KPI · ${nData} Data</div></div>`;
 }
 function setupKcRerender(){const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();}
 function setupKcToggle(id){
@@ -2336,7 +2390,7 @@ function setupKcEdit(id){
 async function setupKcSetChoice(id,fieldKey,val){
   if(val==='')return;
   const patch={[F.kpi[fieldKey]]:+val};
-  if(fieldKey==='rtype'&&+val===REC_DATA)Object.assign(patch,NO_TYPE_LAYER());
+  if(fieldKey==='rtype'&&+val===REC_DATA)Object.assign(patch,NO_KPI_TYPE());
   try{
     await U(T.kpi,id,patch);
     const row=(_kcatCache.rows||[]).find(k=>recId(k)===id);if(row)Object.assign(row,patch);
@@ -2370,7 +2424,7 @@ async function viewSetupBindings(){
     loading();
     const c=[];if(APP.ctx.dept)c.push(`_${F.kpi.dept}_value eq ${APP.ctx.dept}`);if(APP.ctx.func)c.push(`_${F.kpi.func}_value eq ${APP.ctx.func}`);
     const [kpis,bindings]=await Promise.all([
-      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.layer},${F.kpi.rtype}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
+      L(T.kpi,{select:`${PRIMARY[T.kpi]},${F.kpi.rtype}`,filter:c.join(' and ')||undefined,orderby:PRIMARY[T.kpi]}),
       L(T.driver,{})
     ]);
     if(_bindCache.gen!==gen)return;
@@ -2386,7 +2440,7 @@ function setupBindingsHtml(){
   const kpis=_bindCache.kpis||[];
   const idSet=new Set(kpis.map(recId));
   // A KPI cannot drive itself, so each side leaves out the KPI picked on the other side (Bug 85515), and Data records.
-  const opt=(sel,other)=>kpis.filter(k=>recId(k)===sel||(recId(k)!==other&&kpiRecType(k)!==REC_DATA)).map(k=>{const id=recId(k);return `<option value="${id}" ${id===sel?'selected':''}>${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`;}).join('');
+  const opt=(sel,other)=>kpis.filter(k=>recId(k)===sel||(recId(k)!==other&&kpiRecType(k)!==REC_DATA)).map(k=>{const id=recId(k);return `<option value="${id}" ${id===sel?'selected':''}>${esc(nameOf(T.kpi,k))}</option>`;}).join('');
   const rows=(_bindCache.bindings||[]).filter(b=>idSet.has(lid(b,F.drv.kpi))&&idSet.has(lid(b,F.drv.driver)));
   const dirOpts=sel=>optList(CH.impactDir).map(o=>`<option value="${o.v}" ${sel===o.v?'selected':''}>${esc(o.l)}</option>`).join('');
   const trs=rows.map(b=>{const id=recId(b);
@@ -2406,7 +2460,7 @@ function setupBindingsHtml(){
 function setupBindAddModal(){
   const kpis=(_bindCache.kpis||[]).filter(k=>kpiRecType(k)!==REC_DATA);
   if(kpis.length<2){toast('Need 2+ KPIs','Add more KPIs to this Department + Function first',true);return;}
-  const opt=kpis.map(k=>`<option value="${recId(k)}">${esc(nameOf(T.kpi,k))} (${CH.kpiLayer[k[F.kpi.layer]]||'—'})</option>`).join('');
+  const opt=kpis.map(k=>`<option value="${recId(k)}">${esc(nameOf(T.kpi,k))}</option>`).join('');
   const dirOpts=optList(CH.impactDir).map(o=>`<option value="${o.v}">${esc(o.l)}</option>`).join('');
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
@@ -2749,7 +2803,9 @@ async function orgLinkAdd(kind){
   (NUMFLD[cfg.ent]||[]).forEach((f,i)=>{ const v=gv('ol_num'+i); if(v!=='')p[f.name]=+v; });
   try{
     if(await orgLinkExists(cfg,aId,bId,buId)){
-      toast('Already linked','This '+cfg.aHead+' and '+cfg.bHead+' are already linked'+(cfg.buLookup?' for this Business Unit':'')+'. Edit the weight of the existing link instead',true);return;
+      toast('Already linked',cfg.buLookup
+        ? 'This '+cfg.aHead+' and '+cfg.bHead+' are already linked for this Business Unit. Choose a different Business Unit to add a new link'
+        : 'This '+cfg.aHead+' and '+cfg.bHead+' are already linked. Edit the weight of the existing link instead',true);return;
     }
     const newId=await rawCreate(cfg.ent,p);
     closeOverlay(); toast('Linked',cfg.aHead+' → '+cfg.bHead+' link created');
