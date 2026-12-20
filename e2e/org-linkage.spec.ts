@@ -126,10 +126,13 @@ test.describe("1 · Setup — Org Linkage", () => {
     await create.click();
     await expect(errorToast(page, "Business Unit required")).toBeVisible();
     await pick(page, "#ol_bu", "Andalusia Egypt");
+    // The weight is optional: left empty, it is saved as empty.
+    await expect(overlay(page)).toContainText("Weight (optional)");
     await create.click();
     await expect(toast(page, "Linked")).toBeVisible();
     await expect(page.locator("#ol-output tbody tr")).toHaveCount(2);
     const rows = await dv.rows("pm_outputcontribution");
+    expect(rows.find((r) => r._pm_businessunit_value === ID.buEgypt)?.pm_weight ?? null).toBeNull();
     expect(rows.find((r) => r._pm_businessunit_value === ID.buEgypt)).toMatchObject({ _pm_sourcekpi_value: ID.kpiClaims, _pm_targetoutput_value: ID.outRevenue });
   });
 

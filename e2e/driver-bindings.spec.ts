@@ -40,10 +40,6 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await create.click();
       await expect(errorToast(page, "KPI and Driver required")).toBeVisible();
 
-      await pick(page, "#sb_kpi", "Collection Rate");
-      await pick(page, "#sb_driver", "Denial Rate");
-      await create.click();
-      await expect(errorToast(page, "Weight required")).toBeVisible();
 
       await expect(overlay(page).locator("#sb_order")).toHaveCount(0);
       expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(1);
@@ -128,6 +124,17 @@ test.describe("1 · Setup — Driver Bindings", () => {
       await expect(page.locator("#setup-bind-body tbody tr")).toHaveCount(2);
       const created = (await dv.rows("btm_kpidriverbinding")).find((r) => r._btm_driverkpi_value === ID.kpiDenial);
       expect(created).toMatchObject({ _btm_kpi_value: ID.kpiCollection, btm_impactdirection: 2, btm_driverweight: 25 });
+    });
+
+    test("a binding can be created without a weight, and the weight stays empty", async ({ page, dv }) => {
+      await expect(overlay(page)).toContainText("Weight % (optional)");
+      await pick(page, "#sb_kpi", "Collection Rate");
+      await pick(page, "#sb_driver", "Denial Rate");
+      await overlay(page).getByRole("button", { name: "Create Binding" }).click();
+      await expect(toast(page, "Added")).toBeVisible();
+      const created = (await dv.rows("btm_kpidriverbinding")).find((r) => r._btm_driverkpi_value === ID.kpiDenial);
+      expect(created).toBeTruthy();
+      expect(created?.btm_driverweight ?? null).toBeNull();
     });
 
     test("double-clicking Create makes only one binding", async ({ page, dv }) => {

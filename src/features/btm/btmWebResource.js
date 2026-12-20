@@ -1212,15 +1212,10 @@ function refreshProcFunc(){
   enhanceSelects(ff.parentNode);                                                    // re-wrap with the new option set
   refreshProcParent();
 }
-/* A Process Name holds letters (any language, so Arabic works too) and spaces only (Bug 84606). */
-const PROC_NAME_RE=/^[\p{L}\p{M}\s]+$/u;
 async function saveProcess(id){
   const v=k=>{const e=document.getElementById(k);return e?e.value:'';};
   const name=v('f_name').trim();
   if(!name){toast('Name required','',true);return;}
-  // A name saved before this rule existed stays valid until it is changed, so the other fields remain editable.
-  const current=id?(CACHE.process||[]).find(p=>recId(p)===id):null;
-  if(!PROC_NAME_RE.test(name)&&!(current&&nameOf(T.process,current).trim()===name)){toast('Invalid Process Name','Use letters and spaces only — numbers and special characters are not allowed',true);return;}
   const cls=+v('f_class'),funcId=v('f_func'),parentId=v('f_parent'),seqRaw=v('f_seq');
   if(seqRaw===''||seqRaw==null){toast('Sequence required','Enter the order of this process within its function',true);return;}
   const seq=+seqRaw;
@@ -2422,7 +2417,7 @@ function setupBindAddModal(){
     <div class="field"><span>Drives / Affects <b>*</b></span><select id="sb_driver"><option value="">Select…</option>${opt}</select></div>
     <div class="form-grid">
       <div class="field"><span>Impact</span><select id="sb_dir">${dirOpts}</select></div>
-      <div class="field"><span>Weight % <b>*</b></span><input id="sb_weight" type="number"></div>
+      <div class="field"><span>Weight % (optional)</span><input id="sb_weight" type="number"></div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
       <button class="btn ghost" data-x>Cancel</button>
@@ -2438,8 +2433,7 @@ async function setupBindAdd(){
   if(!kpi||!driver){toast('KPI and Driver required','',true);return;}
   if(kpi===driver){toast('Pick two different KPIs','',true);return;}
   const weight=gv('sb_weight');
-  if(weight===''){toast('Weight required','',true);return;}
-  const p={};p[F.drv.dir]=+gv('sb_dir');p[F.drv.weight]=+weight;
+  const p={};p[F.drv.dir]=+gv('sb_dir');if(weight!=='')p[F.drv.weight]=+weight;
   Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,kpi),B(T.driver,F.drv.driver,T.kpi,driver));
   try{
     const no=bindingRefusal(await bindingState(),kpi,driver);
@@ -2716,7 +2710,7 @@ function orgLinkAddModal(kind){
     : (_orgMasters.outcome||[]).map(o=>`<option value="${recId(o)}">${esc(nameOf(T.orgoutcome,o))}</option>`).join('');
   const numCols=NUMFLD[cfg.ent]||[];
   const buField=cfg.buLookup?`<div class="field"><span>Business Unit <b>*</b></span><select id="ol_bu"><option value="">Select…</option>${buOptionsHtml(buListForRegion(APP._suRegion||''),APP._suBu||'')}</select></div>`:'';
-  const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}</span><input id="ol_num${i}" type="number" ${weightMin(f)}></div>`).join('');
+  const numFields=numCols.map((f,i)=>`<div class="field"><span>${esc(f.label)}${isWeightCol(f)?' (optional)':''}</span><input id="ol_num${i}" type="number" ${weightMin(f)}></div>`).join('');
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
   o.innerHTML=`<div class="modal">

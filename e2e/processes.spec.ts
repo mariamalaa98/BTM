@@ -101,24 +101,6 @@ test.describe("Foundation — New / edit process", () => {
     await expect(errorToast(page, "Sequence already used")).toBeVisible();
   });
 
-  test("rejects numbers and special characters in the name (Bug 84606)", async ({ page, dv }) => {
-    const create = overlay(page).getByRole("button", { name: "Create Process" });
-    await pick(page, "#f_func", "Revenue Cycle");
-    await page.locator("#f_seq").fill("5");
-    await pick(page, "#f_role", "Finance Manager");
-    await page.locator("#f_desc").fill("desc");
-    for (const bad of ["12345", "Refund 2", "Refund @#$", "Refund_Handling", "Refund-Handling"]) {
-      await page.locator("#f_name").fill(bad);
-      await create.click();
-      await expect(errorToast(page, "Invalid Process Name").last()).toContainText("letters and spaces only");
-    }
-    expect(await dv.rows("strategy_process")).toHaveLength(3);
-    await page.locator("#f_name").fill("معالجة المُطالبات");
-    await create.click();
-    await expect(toast(page, "Created")).toBeVisible();
-    expect((await dv.rows("strategy_process")).some((r) => r.strategy_name === "معالجة المُطالبات")).toBe(true);
-  });
-
   test("the button keeps its height while the action runs (Bug 84910)", async ({ page }) => {
     await page.locator("#f_name").fill("Refund Handling");
     await page.locator("#f_seq").fill("5");
@@ -277,24 +259,10 @@ test.describe("Foundation — Process detail", () => {
   test("edits the process", async ({ page, dv }) => {
     await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
     await expect(page.locator("#f_name")).toHaveValue("Claims Submission");
-    await page.locator("#f_name").fill("Claims Submission Revised");
+    await page.locator("#f_name").fill("Claims Submission v2");
     await overlay(page).getByRole("button", { name: /Save/ }).click();
     await expect(toast(page, "Saved")).toContainText("Process updated");
-    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("Claims Submission Revised");
-  });
-
-  test("an edited name must be letters and spaces, but an older name can be kept (Bug 84606)", async ({ page, dv }) => {
-    await open(page, "#/processes/" + ID.procOps);
-    await page.locator(".record-head").getByRole("button", { name: "Edit" }).click();
-    await page.locator("#f_name").fill("Patient Check-in 2");
-    await overlay(page).getByRole("button", { name: /Save/ }).click();
-    await expect(errorToast(page, "Invalid Process Name")).toBeVisible();
-    expect((await dv.find("strategy_process", ID.procOps))?.strategy_name).toBe("Patient Check-in");
-    await page.locator("#f_name").fill("Patient Check-in");
-    await page.locator("#f_desc").fill("Updated description");
-    await overlay(page).getByRole("button", { name: /Save/ }).click();
-    await expect(toast(page, "Saved")).toBeVisible();
-    expect((await dv.find("strategy_process", ID.procOps))?.btm_description).toBe("Updated description");
+    expect((await dv.find("strategy_process", ID.procClaims))?.strategy_name).toBe("Claims Submission v2");
   });
 
   test("a name box stops at the column's character limit and says so (Bug 84563)", async ({ page, dv }) => {
