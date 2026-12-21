@@ -10,6 +10,11 @@ test.describe("App shell & navigation", () => {
     await expect(page.getByText("Not connected to Dataverse")).toHaveCount(0);
   });
 
+  test("shows the app version at the bottom of the menu", async ({ page }) => {
+    await open(page, "#/setup/kpis");
+    await expect(page.locator(".side-nav .app-version")).toHaveText(/^Version \d+\.\d+\.\d+$/);
+  });
+
   test("an empty hash opens the KPI Catalogue", async ({ page }) => {
     await open(page, "");
     await expect(page).toHaveURL(/#\/setup\/kpis$/);

@@ -2,6 +2,7 @@
 // Screen logic, routes, and Dataverse rules are unchanged.
 // Xrm.WebApi / cookie fetch is delegated to dataverseHost.js.
 import { createDataverseHost } from './dataverseHost.js';
+import { version as APP_VERSION } from '../../../package.json';
 
 export function startPulse(mount) {
   const host = createDataverseHost();
@@ -1142,7 +1143,7 @@ function shell(active){
       <h1 class="app-title">Business Transformation Manager</h1>
       <div class="profile-chip"><span class="profile-avatar">${UIICON.user}</span><div><strong>${esc(APP.user||'—')}</strong><span>${esc(APP.userMail||'Signed in')}</span></div></div>
     </header>
-    <aside class="sidebar"><nav class="side-nav" aria-label="Business Transformation Manager">${nav}</nav></aside>
+    <aside class="sidebar"><nav class="side-nav" aria-label="Business Transformation Manager">${nav}<div class="app-version">Version ${esc(APP_VERSION)}</div></nav></aside>
     <div class="app-content">
       <div class="ctx-bar">${orgChips}${chip('', 'Department', UIICON.dept, deptSel)}${chip('func', 'Function', UIICON.func, funcSel)}</div>
       <div class="page-content" id="view"></div>
