@@ -874,11 +874,11 @@ function triggerKpiImport(){const i=document.getElementById('kpiImportFile');if(
 let IMPORT_CANCEL=false;
 /* Inline onclick runs in window scope, so it cannot assign IMPORT_CANCEL (a local of startPulse) directly. */
 function cancelImport(btn){IMPORT_CANCEL=true;if(btn){btn.disabled=true;btn.textContent='Cancelling…';}}
-function importProgressModal(total){
+function importProgressModal(total,title){
   closeOverlay();
   const o=document.createElement('div');o.className='overlay modal-overlay';
   o.innerHTML=`<div class="modal" style="max-width:480px">
-    <div class="modal-head"><h3>Importing KPIs</h3></div>
+    <div class="modal-head"><h3>${esc(title||'Importing KPIs')}</h3></div>
     <div class="modal-body">
       <div class="imp-track"><div id="imp-bar" class="imp-bar" style="width:0%"></div></div>
       <div id="imp-status" style="font-size:13px;color:var(--text-secondary);margin-top:12px">Preparing ${total} row(s)…</div>
@@ -969,6 +969,158 @@ async function importKpis(file){
           else{Object.assign(p,B(T.driver,F.drv.kpi,T.kpi,target),B(T.driver,F.drv.driver,T.kpi,driver));const nid=await C(T.driver,p);state.edges.push({id:nid,kpi:target,driver});created++;}
         }
       }catch(e){failed++;errors.push('Driver row '+rowNo+': '+((e&&e.message)||'error'));}
+      await tick();
+    }
+  }finally{
+    BUSY=false;
+    finishImportProgress({updated,created,skipped,failed,done,total,cancelled:IMPORT_CANCEL,errors});
+    toast(IMPORT_CANCEL?'Import cancelled':'Import complete',`${created} created · ${updated} updated`+(failed?` · ${failed} failed`:''),failed>0);
+    await loadRefs();
+  }
+}
+/* Process export/import — same workbook style as the KPI one (id is the key). Blank cells keep the saved
+   value; a new row runs through the same checks as the New Process form (saveProcess). */
+const PROC_CLASS={620930000:'Main',620930001:'Sub'};
+const PROC_XLS_HEAD=['id','Process Code','Process Name','Process Class','Parent Process','Department','Function','Sequence','Sector','Owner Role','Policy Coverage Type','Status','Description'];
+const PROC_CHOICES=()=>[['Process Class',PROC_CLASS],['Sector',CH.sector],['Policy Coverage Type',CH.policyCoverage],['Status',CH.processStatus]];
+async function exportProcesses(){
+  const filter=ctxFilter();
+  const all=await L(T.process,{filter:filter||undefined,orderby:PRIMARY[T.process]});
+  if(!all.length){toast('Nothing to export','No processes in the current filter',true);return;}
+  // Each Main is followed by its Subs, in Sequence order, grouped by Function.
+  const byName=(a,b)=>nameOf(T.process,a).localeCompare(nameOf(T.process,b));
+  const bySeq=(a,b)=>procSeqOf(a)-procSeqOf(b)||byName(a,b);
+  const mains=all.filter(p=>!procIsSub(p)).sort((a,b)=>lnm(a,F.proc.func).localeCompare(lnm(b,F.proc.func))||bySeq(a,b));
+  const ordered=[],seen=new Set();
+  mains.forEach(m=>{ordered.push(m);seen.add(recId(m));all.filter(p=>procIsSub(p)&&lid(p,F.proc.parent)===recId(m)).sort(bySeq).forEach(s=>{ordered.push(s);seen.add(recId(s));});});
+  all.filter(p=>!seen.has(recId(p))).sort(bySeq).forEach(p=>ordered.push(p));
+  const rows=ordered.map(p=>[recId(p),p[F.proc.code]||'',nameOf(T.process,p),PROC_CLASS[p[F.proc.cls]]||'',lnm(p,F.proc.parent),lnm(p,F.proc.dept),lnm(p,F.proc.func),
+    p[F.proc.seq]!=null&&p[F.proc.seq]!==''?+p[F.proc.seq]:'',CH.sector[p[F.proc.sector]]||'',lnm(p,F.proc.role),CH.policyCoverage[p[F.proc.pct]]||'',CH.processStatus[p[F.proc.status]]||'',p[F.proc.desc]||'']);
+  const names=(entity,list)=>(list||[]).filter(offerable(entity)).map(r=>nameOf(entity,r));
+  const refMap={Ref_Dept:names(T.dept,CACHE.dept),Ref_Func:names(T.func,CACHE.func),Ref_Role:names(T.role,CACHE.role),Ref_MainProcess:names(T.process,(CACHE.process||[]).filter(p=>!procIsSub(p)))};
+  const CD=PROC_CHOICES(),chCol=n=>CD.findIndex(x=>x[0]===n);
+  const VALID={'Process Class':{ch:'Process Class'},'Parent Process':{ref:'Ref_MainProcess'},'Department':{ref:'Ref_Dept'},'Function':{ref:'Ref_Func'},'Sector':{ch:'Sector'},'Owner Role':{ref:'Ref_Role'},'Policy Coverage Type':{ch:'Policy Coverage Type'},'Status':{ch:'Status'}};
+  const valid=[];
+  PROC_XLS_HEAD.forEach((h,i)=>{const def=VALID[h];if(!def)return;const col=colLetter(i);let formula;
+    if(def.ref){const len=refMap[def.ref].length;if(!len)return;formula=`${def.ref}!$A$2:$A$${len+1}`;}
+    else{const ci=chCol(def.ch);formula=`Ref_Choices!$${colLetter(ci)}$2:$${colLetter(ci)}$${Object.keys(CD[ci][1]).length+1}`;}
+    valid.push({sqref:`${col}2:${col}1000`,formula});});
+  const maxLen=Math.max(...CD.map(x=>Object.keys(x[1]).length));
+  const choiceRows=[CD.map(x=>x[0])];
+  for(let r=0;r<maxLen;r++)choiceRows.push(CD.map(x=>{const v=Object.values(x[1]);return v[r]!=null?v[r]:'';}));
+  const sheets=[{name:'Processes',rows:[PROC_XLS_HEAD].concat(rows),validations:valid}]
+    .concat(Object.keys(refMap).map(k=>({name:k,rows:[[k.replace('Ref_','')]].concat(refMap[k].map(x=>[x]))})))
+    .concat([{name:'Ref_Choices',rows:choiceRows}]);
+  downloadBytes('BTM_Processes_'+new Date().toISOString().slice(0,10)+'.xlsx',xlsxWrite(sheets));
+  toast('Exported',all.length+' process(es) · edit with the dropdowns, then re-import');
+}
+function triggerProcImport(){const i=document.getElementById('procImportFile');if(i){i.value='';i.click();}}
+/* One sheet row → the fields to write, or the reason it is refused. procs is the working list of
+   processes ({id,name,cls,parent,func,seq}), kept up to date as rows are saved. */
+function procImportRow(get,saved,procs){
+  const id=saved?recId(saved):'';
+  const cur={name:saved?nameOf(T.process,saved):'',cls:saved?saved[F.proc.cls]:undefined,parent:saved?lid(saved,F.proc.parent)||'':'',
+    dept:saved?lid(saved,F.proc.dept)||'':'',func:saved?lid(saved,F.proc.func)||'':'',seq:saved&&saved[F.proc.seq]!=null&&saved[F.proc.seq]!==''?+saved[F.proc.seq]:null,
+    sector:saved?saved[F.proc.sector]:undefined,role:saved?lid(saved,F.proc.role)||'':'',pct:saved?saved[F.proc.pct]:undefined,
+    status:saved?saved[F.proc.status]:undefined,desc:saved?saved[F.proc.desc]||'':''};
+  const m=Object.assign({},cur),set=new Set();
+  const choice=(h,map,key)=>{const v=get(h);if(!v)return null;const x=chVal(map,v);if(x==null)return `${h} "${v}" is not one of: ${Object.values(map).join(', ')}`;m[key]=x;set.add(key);return null;};
+  const ref=(h,entity,key)=>{const v=get(h);if(!v)return null;const x=resolveRef(entity,v);if(!x)return `${h} "${v}" not found`;m[key]=x;set.add(key);return null;};
+  if(get('Process Name')){m.name=get('Process Name');set.add('name');}
+  const cls=get('Process Class');
+  if(cls){const x=chVal(PROC_CLASS,cls)??chVal(PROC_CLASS,cls.replace(/\s*process$/i,''));if(x==null)return {err:`Process Class "${cls}" must be Main or Sub`};m.cls=x;set.add('cls');}
+  let e=ref('Department',T.dept,'dept')||choice('Sector',CH.sector,'sector')||ref('Owner Role',T.role,'role')||choice('Policy Coverage Type',CH.policyCoverage,'pct')||choice('Status',CH.processStatus,'status');
+  if(e)return {err:e};
+  // Function names repeat across departments, so the name is looked up in the row's Department.
+  const fn=get('Function');
+  if(fn){const t=fn.toLowerCase(),hits=(CACHE.func||[]).filter(f=>nameOf(T.func,f).trim().toLowerCase()===t);
+    if(!hits.length)return {err:`Function "${fn}" not found`};
+    const f=hits.find(f=>lid(f,F.funcDept)===m.dept)||(m.dept?null:hits[0]);
+    if(!f)return {err:`Function "${fn}" is not in department "${refName(T.dept,m.dept)}"`};
+    m.func=recId(f);set.add('func');}
+  const sq=get('Sequence');
+  if(sq){if(!/^\d+$/.test(sq)||+sq<1)return {err:`Sequence "${sq}" must be a whole number from 1`};m.seq=+sq;set.add('seq');}
+  if(get('Description')){m.desc=get('Description');set.add('desc');}
+  const isSub=m.cls===620930001;
+  // The parent is a Main in the row's Function.
+  const pn=get('Parent Process');
+  if(isSub&&pn){const t=pn.toLowerCase(),hits=procs.filter(p=>p.cls!==620930001&&p.id!==id&&p.func===m.func&&p.name.trim().toLowerCase()===t);
+    if(!hits.length)return {err:`Parent Process "${pn}" is not a main process in function "${refName(T.func,m.func)}"`};
+    if(hits.length>1)return {err:`More than one main process is named "${pn}" in this function`};
+    m.parent=hits[0].id;set.add('parent');}
+  else if(isSub&&m.parent&&!procs.some(p=>p.id===m.parent&&p.cls!==620930001&&p.func===m.func))return {err:'Parent Process must be a main process in the same function'};
+  if(!saved){if(m.cls==null){m.cls=620930000;set.add('cls');}if(m.pct==null){m.pct=1;set.add('pct');}if(m.status==null){m.status=1;set.add('status');}}
+  // Same checks as the New Process form. An update only has to keep the structure valid: a value
+  // missing on an older record is not a reason to refuse the cells that were changed.
+  if(!m.name)return {err:'no Process Name'};
+  if(!saved&&m.seq==null)return {err:'Sequence required'};
+  if(!m.dept||!m.func)return {err:'Department and Function required'};
+  if(funcDeptOf(m.func)&&funcDeptOf(m.func)!==m.dept)return {err:'Function is not in the department'};
+  if(isSub&&!m.parent)return {err:'Parent Process required for a Sub process'};
+  if(isSub&&id&&procs.some(p=>p.parent===id&&p.cls===620930001))return {err:'this main process still has sub-processes, so it cannot become a Sub'};
+  if(!saved&&m.sector==null)return {err:'Sector required'};
+  if(!saved&&!m.role)return {err:'Owner Role required'};
+  if(!saved&&!String(m.desc).trim())return {err:'Description required (BRL-BTM-02)'};
+  if(m.status===chVal(CH.processStatus,'Active')&&(!m.role||!String(m.desc).trim()))return {err:'a process cannot be Active without Description and Owner Role (BRL-BTM-02)'};
+  const dup=m.seq!=null&&procs.some(p=>p.id!==id&&p.seq===m.seq&&(isSub?(p.cls===620930001&&p.parent===m.parent):(p.cls!==620930001&&p.func===m.func)));
+  if(dup)return {err:`Sequence ${m.seq} is already used by another ${isSub?'sub-process under this main':'main process in this function'}`};
+  const d={};
+  if(set.has('name'))d[PRIMARY[T.process]]=m.name;
+  if(set.has('cls'))d[F.proc.cls]=m.cls;
+  if(set.has('seq'))d[F.proc.seq]=m.seq;
+  if(set.has('sector'))d[F.proc.sector]=m.sector;
+  if(set.has('pct'))d[F.proc.pct]=m.pct;
+  if(set.has('status'))d[F.proc.status]=m.status;
+  if(set.has('desc'))d[F.proc.desc]=m.desc;
+  if(set.has('dept'))Object.assign(d,B(T.process,F.proc.dept,T.dept,m.dept));
+  if(set.has('func'))Object.assign(d,B(T.process,F.proc.func,T.func,m.func));
+  if(set.has('role'))Object.assign(d,B(T.process,F.proc.role,T.role,m.role));
+  if(isSub&&set.has('parent'))Object.assign(d,B(T.process,F.proc.parent,T.process,m.parent));
+  return {data:d,merged:m};
+}
+async function importProcesses(file){
+  if(!file||BUSY)return;
+  let ab;try{ab=await file.arrayBuffer();}catch(e){toast('Read failed',(e&&e.message)||'',true);return;}
+  const bytes=new Uint8Array(ab);let rows;
+  if(bytes[0]===0x50&&bytes[1]===0x4b){
+    let sheets;try{sheets=await xlsxRead(ab);}catch(e){toast('Could not read .xlsx',(e&&e.message)||'',true);return;}
+    rows=sheets['Processes'];
+    if(!rows){toast('No "Processes" sheet','Export first, then edit and re-import',true);return;}
+  } else rows=parseCsv(new TextDecoder().decode(bytes));
+  if(!rows||rows.length<2){toast('Empty file','Need a header row plus data',true);return;}
+  const head=rows[0].map(h=>String(h).trim().toLowerCase()),idx={};
+  PROC_XLS_HEAD.forEach(h=>idx[h]=head.indexOf(h.toLowerCase()));
+  if(idx['Process Name']<0&&idx['id']<0){toast('Unknown sheet','Needs a "Process Name" or "id" column',true);return;}
+  // Mains run before Subs, so a Sub can name a Main that is new in the same file.
+  const data=rows.slice(1).map((r,i)=>({r,rowNo:i+2})).filter(x=>x.r.some(c=>String(c).trim()!==''));
+  const subCell=x=>idx['Process Class']>=0&&/^sub/i.test(String(x.r[idx['Process Class']]||'').trim());
+  data.sort((a,b)=>(subCell(a)?1:0)-(subCell(b)?1:0)||a.rowNo-b.rowNo);
+  if(!data.length){toast('No data rows','',true);return;}
+  const total=data.length;
+  const procs=(CACHE.process||[]).map(p=>({id:recId(p),name:nameOf(T.process,p),cls:p[F.proc.cls],parent:lid(p,F.proc.parent)||'',func:lid(p,F.proc.func)||'',seq:p[F.proc.seq]!=null&&p[F.proc.seq]!==''?+p[F.proc.seq]:null}));
+  BUSY=true;IMPORT_CANCEL=false;importProgressModal(total,'Importing processes');
+  let updated=0,created=0,skipped=0,failed=0,done=0;const errors=[];
+  const tick=()=>{done++;updateImportProgress(done,total,{updated,created,skipped,failed});return new Promise(res=>setTimeout(res,0));};
+  try{
+    for(const {r,rowNo} of data){
+      if(IMPORT_CANCEL)break;
+      const get=h=>idx[h]>=0?String(r[idx[h]]==null?'':r[idx[h]]).trim():'';
+      const id=get('id');let saved=null;
+      try{
+        if(id){
+          if(!/^[0-9a-f-]{36}$/i.test(id)){skipped++;errors.push('Row '+rowNo+': id "'+id+'" is not a process id — skipped');await tick();continue;}
+          saved=await G(T.process,id);
+          if(!saved){skipped++;errors.push('Row '+rowNo+': no process with this id — skipped');await tick();continue;}
+        }
+        const res=procImportRow(get,saved,procs);
+        if(res.err){skipped++;errors.push('Row '+rowNo+': '+res.err+' — skipped');}
+        else if(saved){
+          if(!Object.keys(res.data).length){skipped++;errors.push('Row '+rowNo+': nothing to update');}
+          else{await U(T.process,id,res.data);updated++;}
+        }else{const nid=await C(T.process,res.data);saved={__id:nid};created++;}
+        if(!res.err&&saved){const m=res.merged,pid=id||saved.__id,entry={id:pid,name:m.name,cls:m.cls,parent:m.cls===620930001?m.parent:'',func:m.func,seq:m.seq};
+          const at=procs.findIndex(p=>p.id===pid);if(at>=0)procs[at]=entry;else procs.push(entry);}
+      }catch(e){failed++;errors.push('Row '+rowNo+': '+((e&&e.message)||'error'));}
       await tick();
     }
   }finally{
@@ -1178,21 +1330,32 @@ async function viewProcesses(){
   if(_procCache.gen!==gen)return;
   const allProc=_procCache.proc||[];
   const search=`<div class="filterbar">${searchField('procSearch',APP._psearch,'Search process by name or code…','procSearch')}<span style="font-size:11.5px;color:var(--text-muted)">Steps follow Sequence order · use ▸ to expand sub-processes · Department &amp; Function filter from the context bar</span></div>`;
-  $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button>`)+search+`<div id="proc-body">${procTableHtml(allProc,(APP._psearch||'').trim().toLowerCase())}</div>`;
+  $('#view').innerHTML=pageHead('Foundation · Process Model','Processes','Every governed business process, ordered by sequence. Each Main shows its Sub-processes as nested steps.',`<button class="btn primary" onclick="processDrawer()">+ New Process</button><button class="btn" onclick="once(this,exportProcesses)" title="Export the processes in scope to an Excel workbook with dropdowns">⤓ Export</button><button class="btn" onclick="triggerProcImport()" title="Import the edited workbook — rows with an id update; new rows create.">⤒ Import</button><input type="file" id="procImportFile" accept=".xlsx,.csv" style="display:none" onchange="importProcesses(this.files[0])">`)+search+`<div id="proc-body">${procTableHtml(allProc,(APP._psearch||'').trim().toLowerCase())}</div>`;
 }
 function procTableHtml(allProc,q){
-  let list=allProc;
-  if(q)list=list.filter(p=>matchesQuery(q,nameOf(T.process,p),p[F.proc.code]));
   const isSub=p=>p[F.proc.cls]===620930001||fv(p,F.proc.cls)==='Sub Process';
   const seqOf=p=>{const s=p[F.proc.seq];return (s===undefined||s===null||s==='')?9999:+s;};
   const bySeq=(a,b)=>seqOf(a)-seqOf(b)||nameOf(T.process,a).localeCompare(nameOf(T.process,b));
-  const mains=list.filter(p=>!isSub(p)).sort(bySeq);
-  const subsOf=id=>list.filter(p=>isSub(p)&&lid(p,F.proc.parent)===id).sort(bySeq);
+  const hit=p=>matchesQuery(q,nameOf(T.process,p),p[F.proc.code]);
+  const allSubsOf=id=>allProc.filter(p=>isSub(p)&&lid(p,F.proc.parent)===id).sort(bySeq);
+  // Sub-processes are only shown under their Main, so a search keeps a Main when it or one of
+  // its Subs matches. A matching Main keeps all its Subs; otherwise only the matching Subs are
+  // kept, and the Main opens on its own so they are visible.
+  const subHits=new Set();
+  const mains=allProc.filter(p=>{
+    if(isSub(p))return false;if(!q)return true;
+    const subs=allSubsOf(recId(p));
+    if(!hit(p)&&subs.some(hit))subHits.add(recId(p));
+    return hit(p)||subHits.has(recId(p));
+  }).sort(bySeq);
+  const subsOf=id=>subHits.has(id)?allSubsOf(id).filter(hit):allSubsOf(id);
+  const isOpen=id=>{const o=APP._open&&APP._open[id];return o===undefined?subHits.has(id):o;};
+  const list=q?mains.concat(...mains.map(p=>subsOf(recId(p)))):allProc;
   const cov=p=>[F.proc.cova,F.proc.covw,F.proc.covre,F.proc.covpo,F.proc.covk].map(k=>`<div class="${p[k]?'covered':'missing'}">${p[k]?'✓':'!'}</div>`).join('');
   const stepCircle=(label,sub)=>`<span style="display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:${sub?'var(--bg-tertiary)':'var(--primary)'};color:${sub?'var(--primary-dark)':'#fff'};font:700 11px var(--font-mono);margin-right:9px;vertical-align:middle">${label}</span>`;
-  const row=(p,stepLabel,sub)=>{const id=recId(p);const subs=subsOf(id);const open=APP._open&&APP._open[id];
+  const row=(p,stepLabel,sub)=>{const id=recId(p);const subs=subsOf(id);const open=isOpen(id);
     const ctrl=sub?'<span class="expander" style="visibility:hidden">·</span>'
-      :(subs.length?`<button class="expander" title="${open?'Hide':'Show'} ${subs.length} sub-process(es)" onclick="event.stopPropagation();toggleSub('${id}')">${open?'▾':'▸'}</button>`:'<span class="expander" style="visibility:hidden">·</span>');
+      :(subs.length?`<button class="expander" title="${open?'Hide':'Show'} ${subs.length} sub-process(es)" onclick="event.stopPropagation();toggleSub('${id}',${open?1:0})">${open?'▾':'▸'}</button>`:'<span class="expander" style="visibility:hidden">·</span>');
     return `<tr class="${sub?'sub-row':''}" onclick="go('#/processes/${id}')">
       <td>${ctrl}${stepCircle(stepLabel,sub)}<strong style="display:inline-block;vertical-align:middle">${esc(nameOf(T.process,p))}</strong><small style="margin-left:35px">${esc(p[F.proc.code]||'')} · ${esc(lnm(p,F.proc.dept))} / ${esc(lnm(p,F.proc.func))}</small></td>
       <td><span class="badge grey">${sub?'Sub':'Main'}</span></td><td>${esc(fv(p,F.proc.sector)||'—')}</td>
@@ -1204,14 +1367,15 @@ function procTableHtml(allProc,q){
   let rows='';
   funcKeys.forEach(fk=>{const grp=groups[fk];
     rows+=`<tr class="func-group"><td colspan="5">${esc(grp.name)}<span class="fg-count">${grp.items.length} main</span></td></tr>`;
-    grp.items.forEach((p,i)=>{const n=i+1;rows+=row(p,String(n),false);if(APP._open&&APP._open[recId(p)])subsOf(recId(p)).forEach((sp,j)=>rows+=row(sp,n+'.'+(j+1),true));});
+    grp.items.forEach((p,i)=>{const n=i+1;rows+=row(p,String(n),false);if(isOpen(recId(p)))subsOf(recId(p)).forEach((sp,j)=>rows+=row(sp,n+'.'+(j+1),true));});
   });
   return list.length?`<div class="table-wrap"><table><thead><tr><th>Step / Process</th><th>Class</th><th>Sector</th><th>Status</th><th>Coverage (A·W·RE·Po·K)</th></tr></thead><tbody>${rows}</tbody></table><div class="table-foot">${mains.length} main · ${list.length-mains.length} sub-process(es)</div></div>`
     :`<div class="empty">▦<strong>${q?'No match':'No processes found'}</strong><span>${q?'Try a different search.':'Adjust the context bar, or create a process.'}</span></div>`;
 }
 function procRender(){const el=document.getElementById('proc-body');if(!el)return;el.innerHTML=procTableHtml(_procCache.proc||[],(APP._psearch||'').trim().toLowerCase());}
-function procSearch(v){APP._psearch=v;procRender();}
-function toggleSub(id){APP._open=APP._open||{};APP._open[id]=!APP._open[id];procRender();}
+// A new search drops collapse choices made on matches that opened on their own.
+function procSearch(v){APP._psearch=v;if(APP._open)Object.keys(APP._open).forEach(k=>{if(APP._open[k]===false)delete APP._open[k];});procRender();}
+function toggleSub(id,cur){APP._open=APP._open||{};APP._open[id]=cur===undefined?!APP._open[id]:!+cur;procRender();}
 
 function processDrawer(p){
   p=p||{};const id=p&&p.__id?p.__id:'';
@@ -1540,31 +1704,31 @@ function kpiTreeCmp(a,b){
   return nameOf(T.kpi,a).localeCompare(nameOf(T.kpi,b),undefined,{sensitivity:'base'});
 }
 /* Parent/Child tree — source of truth is btm_kpidriverbinding: the KPI column (btm_kpi) is the Parent, the Driver KPI column (btm_driverkpi) is the Child. Same cycle-safe traversal pattern as Process.html's KPI Hierarchy tab. A KPI can have more than one driver, so it may legitimately appear under more than one parent branch. */
-/* Depth-first rows of the Parent → Child tree, used by the KPI Catalogue.
-   Returns [{k,depth,childCount,collapsed}] in display order; collapsed branches are skipped. */
-function kpiForest(list,drv,collapsed){
+/* Depth-first rows of the Parent → Child tree, used by the KPI Catalogue. edges are
+   [{key,parent,child}] (the catalogue's hierarchy draft). Returns [{k,depth,childCount,collapsed,edgeKey}]
+   in display order, edgeKey being the link the row hangs from (null at the top); collapsed branches are skipped. */
+function kpiForest(list,edges,collapsed){
   const idToItem=new Map(list.map(k=>[recId(k),k]));
   const childrenByParent=new Map();const targeted=new Set();
-  (drv||[]).forEach(b=>{
-    const pid=lid(b,F.drv.kpi),cid=lid(b,F.drv.driver);
-    if(!idToItem.has(pid)||!idToItem.has(cid))return;
-    if(!childrenByParent.has(pid))childrenByParent.set(pid,[]);
-    childrenByParent.get(pid).push(idToItem.get(cid));
-    targeted.add(cid);
+  (edges||[]).forEach(e=>{
+    if(!idToItem.has(e.parent)||!idToItem.has(e.child))return;
+    if(!childrenByParent.has(e.parent))childrenByParent.set(e.parent,[]);
+    childrenByParent.get(e.parent).push({k:idToItem.get(e.child),key:e.key});
+    targeted.add(e.child);
   });
   const out=[];const stack=new Set();
-  const walk=(k,depth)=>{
+  const walk=(k,depth,edgeKey)=>{
     if(out.length>4000)return; // safety cap against pathological/dense binding graphs
     const id=recId(k),inCycle=stack.has(id);
-    const kids=inCycle?[]:(childrenByParent.get(id)||[]).slice().sort(kpiTreeCmp);
+    const kids=inCycle?[]:(childrenByParent.get(id)||[]).slice().sort((a,b)=>kpiTreeCmp(a.k,b.k));
     const isCollapsed=kids.length>0&&collapsed.has(id);
-    out.push({k,depth,childCount:kids.length,collapsed:isCollapsed});
+    out.push({k,depth,childCount:kids.length,collapsed:isCollapsed,edgeKey});
     if(inCycle||isCollapsed)return;
-    stack.add(id);kids.forEach(c=>walk(c,depth+1));stack.delete(id);
+    stack.add(id);kids.forEach(c=>walk(c.k,depth+1,c.key));stack.delete(id);
   };
   let roots=list.filter(k=>!targeted.has(recId(k))).sort(kpiTreeCmp);
   if(!roots.length)roots=list.slice().sort(kpiTreeCmp); // every KPI is someone's child (a cycle) → show flat
-  roots.forEach(r=>walk(r,0));
+  roots.forEach(r=>walk(r,0,null));
   return out;
 }
 /* KPI Hierarchy — an org-chart style tree, top → bottom. Layer N = depth in the Parent → Child tree
@@ -1596,13 +1760,15 @@ async function viewKpiHierarchy(){
     // Only bindings between two in-scope KPIs are drawn or changed; links to KPIs outside the scope stay as they are.
     const orig=drv.map(d=>({key:recId(d),id:recId(d),parent:lid(d,F.drv.kpi),child:lid(d,F.drv.driver),dir:d[F.drv.dir],order:d[F.drv.order]}))
                   .filter(e=>ids.has(e.parent)&&ids.has(e.child)&&e.parent!==e.child);
-    _hier={head,all,byId:new Map(all.map(k=>[recId(k),k])),orig,edges:orig.map(e=>Object.assign({},e)),history:[],newSeq:0,saving:false};
+    _hier={head,all,byId:new Map(all.map(k=>[recId(k),k])),orig,edges:orig.map(e=>Object.assign({},e)),history:[],newSeq:0,saving:false,render:hierRender,reload:viewKpiHierarchy};
     hierRender();
   }catch(e){
     console.error('hierarchy',e);
     head(`<div class="empty">⚠<strong>Could not render the hierarchy</strong><span>${esc((e&&e.message)||'Unexpected error')}. Try the List view.</span></div>`);
   }
 }
+/* _hier is the hierarchy draft of the catalogue view on screen: the Hierarchy graph or the List
+   (list:true). Both use the same moves, Undo / Discard and Save; render and reload belong to the view. */
 /* Changes in the draft compared with what is saved. */
 function hierChanges(){
   if(!_hier)return {upd:[],add:[],del:[]};
@@ -1612,6 +1778,10 @@ function hierChanges(){
   return {upd,add:_hier.edges.filter(e=>!e.id),del};
 }
 function hierChangeCount(){const c=hierChanges();return c.upd.length+c.add.length+c.del.length;}
+function hierDraftBar(hint){
+  const n=hierChangeCount();
+  return n?`<div class="hier-draft"><div><strong>Hierarchy draft — not saved</strong><span>${n} change${n===1?'':'s'} · ${hint}, then Save</span></div><div class="hier-draft-actions"><button class="btn sm" onclick="hierUndo()" ${_hier.history.length?'':'disabled'}>↶ Undo</button><button class="btn sm danger" onclick="hierDiscard()">Discard</button><button class="btn sm primary" onclick="once(this,hierSave)">Save changes</button></div></div>`:'';
+}
 function hierRender(){
   if(!_hier)return;
   const {all,byId,edges}=_hier;
@@ -1668,8 +1838,7 @@ function hierRender(){
   }).join('');
   const loose=all.filter(k=>!linked.has(recId(k))).sort(kpiTreeCmp);
   _hierEdgesData=edges.map(e=>({driver:e.child,target:e.parent}));
-  const n=hierChangeCount();
-  const draftBar=n?`<div class="hier-draft"><div><strong>Hierarchy draft — not saved</strong><span>${n} change${n===1?'':'s'} · drag boxes to rearrange, then Save</span></div><div class="hier-draft-actions"><button class="btn sm" onclick="hierUndo()" ${_hier.history.length?'':'disabled'}>↶ Undo</button><button class="btn sm danger" onclick="hierDiscard()">Discard</button><button class="btn sm primary" onclick="once(this,hierSave)">Save changes</button></div></div>`:'';
+  const draftBar=hierDraftBar('drag boxes to rearrange');
   const rootZone=`<div class="hier-root-zone" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)">Drop here to make a KPI top level (Layer 1)</div>`;
   const tree=trees.length?`<div class="hier-graph" style="width:${treeW}px;height:${treeH}px"><svg class="hier-edges" width="${treeW}" height="${treeH}">${lineSvg}</svg>${boxes.map(b=>boxHtml(b,false)).join('')}</div>`
     :`<div class="inline-note">No parent → child links yet. Drag one KPI onto another below to link them, or bind a Driver KPI from a KPI's <b>Drivers</b> tab.</div>`;
@@ -1759,10 +1928,10 @@ function hierMove(x,xKey,mode,y,yKey){
   if(hierHasCycle()){_hier.edges=JSON.parse(before);toast('Not moved','That move would make a loop in the hierarchy',true);return;}
   if(JSON.stringify(_hier.edges)===before)return;
   _hier.history.push(before);
-  hierRender();
+  _hier.render();
 }
-function hierUndo(){if(!_hier||!_hier.history.length)return;_hier.edges=JSON.parse(_hier.history.pop());hierRender();}
-function hierDiscard(){if(!_hier)return;_hier.edges=_hier.orig.map(e=>Object.assign({},e));_hier.history=[];hierRender();}
+function hierUndo(){if(!_hier||!_hier.history.length)return;_hier.edges=JSON.parse(_hier.history.pop());_hier.render();}
+function hierDiscard(){if(!_hier)return;_hier.edges=_hier.orig.map(e=>Object.assign({},e));_hier.history=[];_hier.render();}
 async function hierSave(){
   if(!_hier||_hier.saving)return;
   const {upd,add,del}=hierChanges();
@@ -1776,8 +1945,9 @@ async function hierSave(){
    memoForget(_kcatCache);memoForget(_bindCache);
   if(failed)toast('Some changes failed',`${failed} change(s) were not saved${firstErr?' — '+firstErr:''}. The saved hierarchy is shown again.`,true);
   else toast('Saved','Hierarchy updated');
+  const reload=_hier.reload;
   _hier=null;
-  await viewKpiHierarchy();
+  await reload();
 }
 /* Single click = focus/fade the selected KPI's related chain; double click = open it (existing behavior) */
 let _hierClickTimer=null,_hierFocusId=null,_hierEdgesData=[];
@@ -2244,9 +2414,11 @@ async function viewSetupKpis(){
     memoRemember(_kcatCache,key);
   }
   if(_kcatCache.gen!==gen)return;
+  kcDraftInit();
   const kpiScopeTxt=[refName(T.func,APP.ctx.func),APP._suRegion?refName(T.region,APP._suRegion):''].filter(Boolean).join(' · ');
   const body=`<div class="inline-note">KPIs are configured in BTM; shown here so every variable is visible in one place. Each carries Type, Aggregation, Function and Process — edit any cell directly, changes save immediately. KPI definitions apply to every Business Unit, so the Business Unit filter does not narrow this list.</div>
     <div class="section-toolbar"><h2>KPIs in ${esc(deptNameOf(APP.ctx.dept))}${kpiScopeTxt?` <span style="font-size:12px;font-weight:400;color:var(--text-muted)">— ${esc(kpiScopeTxt)}</span>`:''}</h2></div>
+    <div class="filterbar">${searchField('kcSearch',APP._kcSearch,'Search KPI by name…','setupKcSearch')}</div>
     <div id="setup-kpi-body">${setupKpiTableHtml()}</div>`;
   $('#view').innerHTML=pageHead('1 · Setup','KPI Catalogue','Type · aggregation · process (BTM-owned; editable here).',KCAT_TOGGLE(false)+KCAT_ACTIONS)+body;
 }
@@ -2315,22 +2487,36 @@ async function orgKpiCreate(){
 /* Record Type filter tabs: All / KPIs / Data. */
 function setupKcRecFilter(v){APP._kcRec=v||'';setupKcRerender();}
 const recTypePill=k=>{const d=kpiRecType(k)===REC_DATA;return `<span class="rec-pill ${d?'rec-data':'rec-kpi'}">${d?'Data':'KPI'}</span>`;};
+/* The List view's hierarchy draft: links between two KPIs of the list (links to KPIs outside the
+   scope stay as they are). Rows are dragged like the Hierarchy's boxes and saved the same way. */
+function kcDraftInit(){
+  const rows=_kcatCache.rows||[],ids=new Set(rows.map(recId));
+  const orig=(_kcatCache.drv||[]).map(d=>({key:recId(d),id:recId(d),parent:lid(d,F.drv.kpi),child:lid(d,F.drv.driver)}))
+    .filter(e=>ids.has(e.parent)&&ids.has(e.child)&&e.parent!==e.child);
+  _hier={list:true,all:rows,byId:new Map(rows.map(k=>[recId(k),k])),orig,edges:orig.map(e=>Object.assign({},e)),history:[],newSeq:0,saving:false,render:setupKcRerender,reload:viewSetupKpis};
+}
 function setupKpiTableHtml(){
   const all=setupKpiRows();
   const want=APP._kcRec==='data'?REC_DATA:APP._kcRec==='kpi'?REC_KPI:0;
-  const rows=want?all.filter(k=>kpiRecType(k)===want):all;
+  const q=(APP._kcSearch||'').trim();
+  const rows=(want?all.filter(k=>kpiRecType(k)===want):all).filter(k=>matchesQuery(q,nameOf(T.kpi,k)));
   const nData=all.filter(k=>kpiRecType(k)===REC_DATA).length;
   const recTabs=`<div class="view-toggle rec-filter">${[['','All',all.length],['kpi','KPIs',all.length-nData],['data','Data',nData]].map(([v,l,n])=>`<button class="${(APP._kcRec||'')===v?'active':''}" onclick="setupKcRecFilter('${v}')">${l} (${n})</button>`).join('')}</div>`;
-  if(!rows.length)return (all.length?`<div class="kpitree-toolbar">${recTabs}</div>`:'')+ `<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`;
-  const collapsed=APP._kcCollapsed||(APP._kcCollapsed=new Set());
+  if(!rows.length)return (all.length?`<div class="kpitree-toolbar">${recTabs}</div>`:'')+ `${q?`<div class="empty">▦<strong>No match</strong><span>No KPI name matches “${esc(q)}”. Try a different search.</span></div>`:`<div class="empty">▦<strong>No KPIs</strong><span>No KPIs match the current Region / Department / Function filters.</span></div>`}`;
+  // While searching, every match is shown: a collapsed parent must not hide a matching child.
+  const collapsed=q?new Set():(APP._kcCollapsed||(APP._kcCollapsed=new Set()));
   // Parent → Child tree from the driver bindings, in KPI type order.
   const kpiCell=n=>{
     const k=n.k,id=recId(k),data=kpiRecType(k)===REC_DATA,tcls=kpiTreeTypeClass(data?null:k[F.kpi.ktype]);
     const expander=n.childCount?`<button class="kpitree-expander" type="button" onclick="event.stopPropagation();setupKcToggle('${id}')" aria-label="${n.collapsed?'Expand':'Collapse'}">${n.collapsed?'▸':'▾'}</button>`:`<span class="kpitree-expander-spacer"></span>`;
     return `<td class="kc-tree-cell"><div class="kc-tree ${tcls}" style="--kpi-depth:${n.depth*28}px">${expander}${n.childCount?`<span class="kpitree-child-count" title="Child KPIs">${n.childCount}</span>`:''}<span class="kpitree-badge ${tcls}">${data?'Data':esc(CH.kpiType[k[F.kpi.ktype]]||'Unspecified')}</span><div class="kpitree-info"><strong>${esc(nameOf(T.kpi,k))}</strong>${k[F.kpi.code]?`<small>${esc(k[F.kpi.code])}</small>`:''}</div></div></td>`;
   };
-  const trs=kpiForest(rows,_kcatCache.drv,collapsed).map(n=>{
+  const draft=_hier&&_hier.list?_hier:null;
+  const trs=kpiForest(rows,draft?draft.edges:[],collapsed).map(n=>{
     const k=n.k,id=recId(k),kDept=lid(k,F.kpi.dept);
+    // Each row can be dragged onto another, like a box in the Hierarchy (not while it is being edited).
+    const dnd=`data-kpi-id="${id}" data-edge="${n.edgeKey||''}" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)"`;
+    const drag=draft&&!draft.saving?` draggable="true" ondragstart="hierDnDStart(event)" ondragend="hierDnDEnd(event)"`:'';
     const lvl=n.depth?` kc-child`:' kc-root';
     // An unset value gets a "— not set —" option; without it the browser shows the first choice as if it were saved.
     const unset=v=>(v==null||v==='')?'<option value="" selected>— not set —</option>':'';
@@ -2348,7 +2534,7 @@ function setupKpiTableHtml(){
     if(APP._kcEdit!==id){
       const txt=v=>v?esc(v):'<span class="kc-unset">— not set —</span>';
       const proc=lid(k,F.kpi.process);const procRec=proc&&(CACHE.process||[]).find(p=>recId(p)===proc);
-      return `<tr class="kc-locked${lvl}">
+      return `<tr class="kc-locked${lvl}" ${dnd}${drag} title="Drag onto another KPI to make it that KPI's child, or onto its top edge to put it above">
       ${kpiCell(n)}
       <td>${recTypePill(k)}</td>
       <td>${isData?notUsed:txt(CH.kpiType[k[F.kpi.ktype]])}</td>
@@ -2358,7 +2544,7 @@ function setupKpiTableHtml(){
       <td class="row-actions"><button class="btn sm" onclick="go('#/setup/kpis/${id}')">View</button><button class="btn sm" onclick="setupKcEdit('${id}')">Edit</button></td>
     </tr>`;
     }
-    return `<tr class="kc-editing${lvl}">
+    return `<tr class="kc-editing${lvl}" ${dnd}>
       ${kpiCell(n)}
       <td><select onchange="setupKcSetChoice('${id}','rtype',this.value)">${choiceOpts(CH.recordType,kpiRecType(k))}</select></td>
       <td>${isData?notUsed:`<select onchange="setupKcSetChoice('${id}','ktype',this.value)">${typeOpts}</select>`}</td>
@@ -2369,9 +2555,11 @@ function setupKpiTableHtml(){
     </tr>`;
   }).join('');
   const toolbar=`<div class="kpitree-toolbar">${recTabs}<span style="font-size:11px;color:var(--text-muted)">Parent → Child KPI hierarchy · use the arrow to expand/collapse</span><div style="display:flex;gap:6px"><button class="btn sm" onclick="setupKcExpandAll(true)">Expand all</button><button class="btn sm" onclick="setupKcExpandAll(false)">Collapse all</button></div></div>`;
-  return toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Record</th><th>Type</th><th>Aggregation</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} record(s) · ${all.length-nData} KPI · ${nData} Data</div></div>`;
+  const dragBar=draft?hierDraftBar('drag rows to rearrange')+`<div class="hier-root-zone" ondragover="hierDnDOver(event)" ondragleave="hierDnDLeave(event)" ondrop="hierDnDDrop(event)">Drop a row here to make that KPI top level · drag a row onto another to make it a child, or onto its top edge to put it above · a KPI moves with its children</div>`:'';
+  return dragBar+toolbar+`<div class="table-wrap kc-tree-table"><table><thead><tr><th>KPI</th><th>Record</th><th>Type</th><th>Aggregation</th><th>Function</th><th>Process</th><th></th></tr></thead><tbody>${trs}</tbody></table><div class="table-foot">${rows.length} record(s) · ${all.length-nData} KPI · ${nData} Data</div></div>`;
 }
 function setupKcRerender(){const el=document.getElementById('setup-kpi-body');if(el)el.innerHTML=setupKpiTableHtml();}
+function setupKcSearch(v){APP._kcSearch=v||'';setupKcRerender();}
 function setupKcToggle(id){
   const set=APP._kcCollapsed||(APP._kcCollapsed=new Set());
   if(set.has(id))set.delete(id);else set.add(id);
@@ -3178,6 +3366,9 @@ async function boot(){
     try{bind("procTableHtml", procTableHtml);}catch(e){}
     try{bind("procRender", procRender);}catch(e){}
     try{bind("procSearch", procSearch);}catch(e){}
+    try{bind("exportProcesses", exportProcesses);}catch(e){}
+    try{bind("triggerProcImport", triggerProcImport);}catch(e){}
+    try{bind("importProcesses", importProcesses);}catch(e){}
     try{bind("toggleSub", toggleSub);}catch(e){}
     try{bind("processDrawer", processDrawer);}catch(e){}
     try{bind("refreshProcParent", refreshProcParent);}catch(e){}
@@ -3252,6 +3443,7 @@ async function boot(){
     try{bind("setupKpiTableHtml", setupKpiTableHtml);}catch(e){}
     try{bind("setupKcEdit", setupKcEdit);}catch(e){}
     try{bind("setupKcRecFilter", setupKcRecFilter);}catch(e){}
+    try{bind("setupKcSearch", setupKcSearch);}catch(e){}
     try{bind("setupKcToggle", setupKcToggle);}catch(e){}
     try{bind("setupKcExpandAll", setupKcExpandAll);}catch(e){}
     try{bind("setupKcSetChoice", setupKcSetChoice);}catch(e){}

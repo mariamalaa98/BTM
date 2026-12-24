@@ -39,6 +39,85 @@ test.describe("1 · Setup — KPI Catalogue", () => {
     await expect(body.locator("tbody tr")).toHaveCount(3);
   });
 
+  test("searching by KPI name narrows the list, shows matching children and can be cleared", async ({ page }) => {
+    await setScope(page, undefined, "Revenue Cycle");
+    const body = page.locator("#setup-kpi-body");
+    await expect(body.locator("tbody tr")).toHaveCount(4);
+    // A collapsed parent must not hide a matching child.
+    await body.locator("tr.kc-root", { hasText: "Collection Rate" }).locator(".kpitree-expander").click();
+    const search = page.locator("#kcSearch");
+    await search.fill("claims");
+    await expect(body.locator("tbody tr")).toHaveCount(1);
+    await expect(body.locator("tbody tr")).toContainText("Claims Submitted");
+    await expect(search).toBeFocused();
+    await search.fill("zzz-no-such-kpi");
+    await expect(body).toContainText("No KPI name matches");
+    await page.locator(".search-clear").click();
+    await expect(search).toHaveValue("");
+    await expect(body.locator("tbody tr")).toHaveCount(3); // back to the tree, Collection Rate still collapsed
+  });
+
+  test.describe("drag & drop in the list (same rules as the Hierarchy)", () => {
+    const row = (page: Page, id: string) => page.locator(`#setup-kpi-body tr[data-kpi-id="${id}"]`);
+    async function drag(page: Page, srcId: string, dstId: string, where: "child" | "above") {
+      const dst = row(page, dstId);
+      const bb = await dst.boundingBox();
+      await row(page, srcId).dragTo(dst, { targetPosition: { x: 60, y: where === "above" ? 2 : (bb?.height ?? 40) - 6 } });
+    }
+    test.beforeEach(async ({ page }) => {
+      await setScope(page, undefined, "Revenue Cycle");
+    });
+
+    test("dragging a child above its parent swaps them, and Save writes the binding", async ({ page, dv }) => {
+      await expect(page.locator(".hier-draft")).toHaveCount(0);
+      await drag(page, ID.kpiClaims, ID.kpiCollection, "above");
+      await expect(row(page, ID.kpiClaims)).toHaveClass(/kc-root/);
+      await expect(row(page, ID.kpiCollection)).toHaveClass(/kc-child/);
+      await expect(page.locator(".hier-draft")).toContainText("1 change");
+      // Nothing is written until Save.
+      expect(await dv.find("btm_kpidriverbinding", ID.drvClaimsToCollection)).toMatchObject({ _btm_kpi_value: ID.kpiCollection });
+      await page.getByRole("button", { name: "Save changes" }).click();
+      await expect(toast(page, "Saved")).toBeVisible();
+      expect(await dv.find("btm_kpidriverbinding", ID.drvClaimsToCollection)).toMatchObject({
+        _btm_kpi_value: ID.kpiClaims, _btm_driverkpi_value: ID.kpiCollection, btm_driverweight: 60 });
+      await expect(row(page, ID.kpiCollection)).toHaveClass(/kc-child/);
+      await expect(page.locator(".hier-draft")).toHaveCount(0);
+    });
+
+    test("drop onto a row makes a child; the top strip makes it top level; Undo and Discard restore", async ({ page, dv }) => {
+      const before = (await dv.rows("btm_kpidriverbinding")).length;
+      await drag(page, ID.kpiDenial, ID.kpiClaims, "child");
+      // Collection › Claims › Denial
+      const next = row(page, ID.kpiClaims).locator("xpath=following-sibling::tr[1]");
+      await expect(next).toHaveAttribute("data-kpi-id", ID.kpiDenial);
+      await expect(row(page, ID.kpiClaims).locator(".kpitree-child-count")).toHaveText("1");
+      // Claims moves to the top with its child.
+      await row(page, ID.kpiClaims).dragTo(page.locator("#setup-kpi-body .hier-root-zone"));
+      await expect(row(page, ID.kpiClaims)).toHaveClass(/kc-root/);
+      await expect(row(page, ID.kpiCollection).locator(".kpitree-child-count")).toHaveCount(0);
+      await expect(row(page, ID.kpiClaims).locator("xpath=following-sibling::tr[1]")).toHaveAttribute("data-kpi-id", ID.kpiDenial);
+      await expect(page.locator(".hier-draft")).toContainText("2 changes");
+      await page.getByRole("button", { name: "↶ Undo" }).click();
+      await expect(page.locator(".hier-draft")).toContainText("1 change");
+      await page.getByRole("button", { name: "Discard" }).click();
+      await expect(page.locator(".hier-draft")).toHaveCount(0);
+      await expect(row(page, ID.kpiClaims)).toHaveClass(/kc-child/);
+      expect(await dv.rows("btm_kpidriverbinding")).toHaveLength(before);
+    });
+
+    test("a KPI cannot be dropped under its own child", async ({ page }) => {
+      await drag(page, ID.kpiCollection, ID.kpiClaims, "child");
+      await expect(errorToast(page, "Not moved")).toContainText("cannot sit below its own child");
+      await expect(page.locator(".hier-draft")).toHaveCount(0);
+    });
+
+    test("the row being edited is not draggable", async ({ page }) => {
+      await expect(row(page, ID.kpiDenial)).toHaveAttribute("draggable", "true");
+      await unlock(page, "Denial Rate");
+      await expect(row(page, ID.kpiDenial)).not.toHaveAttribute("draggable", "true");
+    });
+  });
+
   test("lists the KPIs of the chosen function with their values", async ({ page }) => {
     await setScope(page, undefined, "Revenue Cycle");
     const body = page.locator("#setup-kpi-body");

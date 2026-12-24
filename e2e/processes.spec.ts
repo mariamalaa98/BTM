@@ -30,6 +30,22 @@ test.describe("Foundation — Processes list", () => {
     await expect(page.locator("#proc-body tbody tr:not(.func-group)")).toHaveCount(2);
   });
 
+  test("search by name finds a sub-process and shows it under its main process", async ({ page }) => {
+    const body = page.locator("#proc-body");
+    await page.locator("#procSearch").fill("Claim Review");
+    // The main opens on its own so the matching sub is visible.
+    await expect(body.locator("tr.sub-row")).toContainText("Claim Review");
+    await expect(body.locator("tbody tr:not(.func-group):not(.sub-row)")).toContainText("Claims Submission");
+    await expect(body).not.toContainText("Patient Check-in");
+    await expect(body.locator(".table-foot")).toHaveText("1 main · 1 sub-process(es)");
+    // It can still be collapsed.
+    await body.locator("tr", { hasText: "Claims Submission" }).locator(".expander").click();
+    await expect(body.locator("tr.sub-row")).toHaveCount(0);
+    await page.locator(".search-clear").click();
+    await expect(body.locator("tbody tr:not(.func-group)")).toHaveCount(2);
+    await expect(body.locator("tr.sub-row")).toHaveCount(0);
+  });
+
   test("no Pending Change Requests tab or Change pending badge", async ({ page }) => {
     await expect(page.getByRole("button", { name: /Pending Change Requests/ })).toHaveCount(0);
     await expect(page.locator("#proc-body")).toContainText("Claims Submission");
